@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>dedge · 连接设计预览</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/animated-beam.js" defer></script>
+<script src="preview.js" defer></script>
+</head>
+<body>
+<svg width="0" height="0" class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="pc" viewBox="0 0 40 40"><rect x="4" y="6" width="32" height="22" rx="2.5"/><path d="M20 28v6m-7 0h14"/></symbol>
+ <symbol id="mac" viewBox="0 0 40 40"><path d="M7 29V9a2 2 0 0 1 2-2h22a2 2 0 0 1 2 2v20M3 29h34v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+ <symbol id="link" viewBox="0 0 24 24"><path d="M10 8h5a4 4 0 0 1 0 8h-3M14 8h-5a4 4 0 0 0 0 8h3"/></symbol>
+</svg>
+<main class="shell">
+  <header>
+    <div><h1>dedge</h1><p class="sub">消除边界，一套键鼠跨两屏</p></div>
+    <span class="preview-tag">离线设计预览</span>
+  </header>
+  <section class="notice" aria-labelledby="status-title" aria-live="polite" aria-atomic="true">
+    <svg aria-hidden="true" width="21" height="21"><use href="#link"></use></svg>
+    <div><h2 id="status-title">未连接</h2><p id="status-detail">先在 Windows 启用共享，再从 Mac 连接。</p></div>
+  </section>
+  <section aria-labelledby="layout-title" class="layout">
+    <h2 id="layout-title">屏幕位置</h2>
+    <div class="stage" id="stage" data-state="idle">
+      <svg id="beam" aria-hidden="true" width="100%" height="100%" class="beam">
+        <path class="track" fill="none" />
+        <path class="signal" fill="none" pathLength="100" />
+      </svg>
+      <div class="device" id="windows">
+        <svg aria-hidden="true" width="37" height="37"><use href="#pc"></use></svg>
+        <strong>Windows</strong><span>键鼠来源</span>
+      </div>
+      <div class="device" id="macos">
+        <svg aria-hidden="true" width="37" height="37"><use href="#mac"></use></svg>
+        <strong>Mac</strong><span>接收键鼠</span>
+      </div>
+    </div>
+    <p id="directions" class="hint">示意图。实际左右位置连接后读取 Windows 设置。</p>
+  </section>
+  <section class="controls" aria-label="预览交互">
+    <div>
+      <label for="side">预览 Mac 的位置</label>
+      <select id="side"><option value="right">Windows 右侧</option><option value="left">Windows 左侧</option></select>
+    </div>
+    <details>
+      <summary>设备控制和数据访问</summary>
+      <p>正式版首次连接前，只给 dedge 授权。此预览不打开系统设置。</p>
+    </details>
+  </section>
+  <footer>
+    <div><p><kbd>F12</kbd> 返回 Windows</p><p class="hint">暂不支持拖文件</p></div>
+    <button id="demo" type="button">模拟连接</button>
+  </footer>
+</main>
+</body>
+</html>

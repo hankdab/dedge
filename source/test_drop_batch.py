@@ -1,0 +1,131 @@
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+import hashlib
+import os
+import unittest
+import uuid
+
+import test_share_channel
+from drop_batch import Cancelled, CHUNK, Drop, Entry, SIZE, Progress
+
+
+def armed(ticket, entries):
+    return Drop(ticket,entries,handoff=True,physical_up=True,enabled=True)
+
+
+def fake(payload, checksum=None):
+    data = SIZE.pack(len(payload))+payload+SIZE.pack(0)+(checksum or hashlib.sha256(payload).digest())
+    return SimpleNamespace(mode="file-sink",active=True,_read=BytesIO(data).read,
+                           stream=SimpleNamespace(sendall=lambda data: None))
+
+
+class BatchTests(test_share_channel.PairFixture):
+    def setUp(self):
+        super().setUp()
+        self.token=uuid.uuid4()
+        self.target=self.root/"chosen"
+        self.target.mkdir()
+
+    def test_many_files_zero_length_duplicates_and_progress(self):
+        contents=[b""]+[bytes([i])*i for i in range(1,36)]
+        entries=[Entry(f"图片-{i}.txt",len(data)) for i,data in enumerate(contents)]
+        entries.append(entries[-1])
+        paths=[self.target/e.name for e in entries]
+        paths[3].write_bytes(b"existing")
+        progress=[]
+        requested=[]
+        def source(index):
+            requested.append(index)
+            return BytesIO(contents[index])
+        def sender(ch):
+            armed(self.token,entries).serve(ch,source)
+        def receiver(ch):
+            return armed(self.token,entries).receive(ch,paths,self.root,progress.append)
+        _,final=self.run_pair("file-source","file-sink",sender,receiver)
+        self.assertEqual(final.completed,35)
+        self.assertEqual(final.skipped,(3,36))
+        self.assertEqual(paths[3].read_bytes(),b"existing")
+        self.assertNotIn(3,requested)
+        self.assertNotIn(36,requested)
+        self.assertLess(final.percent,100)
+        self.assertEqual([p.written for p in progress],sorted(p.written for p in progress))
+        self.assertEqual(len(list(self.target.iterdir())),36)
+        for index in requested:
+            self.assertEqual(paths[index].read_bytes(),contents[index])
+
+    def test_bounded_stream_and_exact_commit(self):
+        # Default is small for CI. Explicit opt-in tests above the old 128 MiB lab cap.
+        size=(130*1024*1024 if os.getenv("DEDGE_LARGE_FIXTURE")=="yes" else 3*CHUNK)+17
+        chunks=[]
+        class Generated:
+            remaining=size
+            def read(self,n):
+                chunks.append(n)
+                length=min(self.remaining,n)
+                self.remaining-=length
+                return b"x"*length
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+        entry=Entry("sample.bin",size)
+        target=self.target/entry.name
+        progress=[]
+        def sender(ch):
+            armed(self.token,[entry]).serve(ch,lambda i:Generated())
+        def report(p):
+            if p.percent==100:
+                self.assertEqual(target.stat().st_size,size)
+            progress.append(p)
+        def sink(ch):
+            return armed(self.token,[entry]).receive(ch,[target],self.root,report)
+        _,final=self.run_pair("file-source","file-sink",sender,sink)
+        self.assertLessEqual(max(chunks),CHUNK)
+        self.assertEqual(progress[-2].percent,99)
+        self.assertEqual(final.percent,100)
+        self.assertEqual(final.written,size)
+        self.assertEqual(list(self.target.iterdir()),[target])
+        with target.open("rb") as f:
+            while block:=f.read(CHUNK):
+                self.assertEqual(block,b"x"*len(block))
+
+    def test_cancellation_corruption_and_no_retry(self):
+        entry=Entry("name.bin",4)
+        target=self.target/entry.name
+        for corrupt in [True,False]:
+            job=armed(self.token,[entry])
+            def update(p):
+                if not corrupt and p.written: job.cancel()
+            with self.assertRaises(ValueError if corrupt else Cancelled):
+                job.receive(fake(b"aaaa",bytes(32) if corrupt else None),[target],self.root,update)
+            with self.assertRaises(Cancelled):
+                job.receive(fake(b"aaaa"),[target],self.root,update)
+            self.assertEqual(list(self.target.iterdir()),[])
+
+    def test_optin_native_paths_and_existing_name_race(self):
+        entry=Entry("name.bin",4)
+        target=self.target/entry.name
+        for missing in ["handoff","physical_up","enabled"]:
+            flags=dict(handoff=True,physical_up=True,enabled=True)
+            flags[missing]=False
+            with self.assertRaises(Cancelled):
+                Drop(self.token,[entry],**flags).receive(fake(b"aaaa"),[target],self.root,self.fail)
+        for urls in [[],[self.root/"other"],[self.root.parent/entry.name]]:
+            with self.assertRaises(ValueError):
+                armed(self.token,[entry]).receive(fake(b"aaaa"),urls,self.root,self.fail)
+        def update(progress):
+            if progress.written and not target.exists():target.write_bytes(b"late")
+        end=armed(self.token,[entry]).receive(fake(b"aaaa"),[target],self.root,update)
+        self.assertEqual(end.skipped,(0,))
+        self.assertEqual(target.read_bytes(),b"late")
+        self.assertEqual(list(self.target.iterdir()),[target])
+
+    def test_64bit_and_zero_size_progress(self):
+        self.assertEqual(Progress(8*1024**3,4*1024**3,2,1,()).percent,50)
+        self.assertEqual(Progress(0,0,3,2,()).percent,0)
+        self.assertEqual(Progress(0,0,3,3,()).percent,100)
+        for name in ("../bad","a:b","bad\\name",".."):
+            with self.assertRaises(ValueError):Entry(name,10)
+
+
+if __name__=="__main__":
+    unittest.main()

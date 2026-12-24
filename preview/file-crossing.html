@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>dedge · 双屏交互预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f4f8;color:#192236;font:15px system-ui;display:grid;place-items:start center;min-height:100vh}
+main{width:min(100vw,680px);padding:clamp(14px,4vw,24px);margin-top:clamp(0px,calc((100vh - 940px)/2),48px)}
+header,label,.desk,footer,.line{display:flex;justify-content:space-between;align-items:center}
+h1{font-size:26px;letter-spacing:-1px;margin:0}
+small,p,output{color:#53627a;font-size:13px}
+section{background:white;border:1px solid #dce1eb;border-radius:18px;padding:0 18px;margin:18px 0}
+label{padding:14px 0;cursor:pointer;gap:12px}
+label+label,#clipdemo,#soundrow{border-top:1px solid #e9edf4}
+small{display:block;margin-top:3px}
+input{appearance:none;flex:none;background:#929bad;width:42px;height:25px;border-radius:15px;cursor:pointer;padding:3px}
+input:before{content:'';display:block;width:19px;height:19px;border-radius:50%;background:white;box-shadow:0 1px 4px #0002}
+input:checked{background:#1467dd}
+input:checked:before{transform:translateX(17px)}
+.desk{position:relative;gap:4px;user-select:none}
+.screen{width:50%;height:220px;padding:15px;border-radius:15px;background:linear-gradient(142deg,#273454,#365896);color:white;font-size:13px;position:relative}
+.screen+.screen{background:linear-gradient(142deg,#343252,#212945)}
+button{font:inherit;cursor:pointer;border:0;border-radius:9px;padding:9px 13px;background:#eaf1ff;color:#1655a9}
+button:disabled{opacity:.48;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid #65afff;outline-offset:3px}
+#file{display:grid;justify-items:center;gap:8px;margin:34px auto;background:transparent;color:white;touch-action:none;cursor:grab;padding:8px}
+#file:disabled{cursor:default;opacity:.68}
+.sheet{display:block;width:28px;height:36px;border-radius:4px;background:linear-gradient(45deg,#d3e3ff,white);clip-path:polygon(0 0,69% 0,100% 24%,100% 100%,0 100%);position:relative}
+.sheet:before{content:'';position:absolute;top:16px;left:6px;width:16px;height:2px;background:#7993c3;box-shadow:0 5px #7993c3,0 10px #7993c3}
+#ghost,#landed{pointer-events:none;position:absolute;transform:translate(-50%,-50%);z-index:1}
+#landed span,#meter{position:absolute;top:calc(100% + 9px);left:50%;transform:translateX(-50%);white-space:nowrap;color:white;font-size:12px}
+#meter{top:calc(100% + 30px);background:#142041ee;border-radius:14px;padding:3px 9px;font-variant-numeric:tabular-nums}
+#bubble{position:absolute;inset:-23px -27px;border-radius:50%;z-index:-1}
+#bubble:before,#bubble:after{content:'';position:absolute;inset:0;border-radius:50%}
+#bubble:before{background:radial-gradient(circle at 32% 10%,#fffd,transparent 17%),radial-gradient(circle at 66% 94%,#91ffffba,transparent 24%),linear-gradient(122deg,#a989ff68,#488bff22);border:1px solid #e2edffe6;box-shadow:inset 3px 4px 8px #fffb,inset -5px -5px 10px #329affad,0 0 19px #8979ffaa;backdrop-filter:blur(4px) saturate(170%)}
+#bubble:after{background:conic-gradient(#fff,#bc8aff,#664bff,#cbfbff,#36bdff,#fff);mask:radial-gradient(transparent 62%,black 66%);animation:flow .32s ease-out}
+@keyframes flow{from{transform:scale(.72) rotate(-80deg)}65%{transform:scale(1.07)}to{transform:scale(1)}}
+[data-state="copy"] #bubble{animation:breathe 1.1s ease-in-out infinite alternate}
+@keyframes breathe{to{transform:scale(1.06)}}
+[data-state="pop"] #bubble:before,[data-state="pop"] #bubble:after{animation:burst .31s ease-out both}
+@keyframes burst{0%{transform:scale(1)}24%{transform:scale(.94)}68%{opacity:.75}100%{transform:scale(1.38);opacity:0}}
+#bubble b{position:absolute;top:50%;left:50%;background:#b8fbff;box-shadow:0 0 5px #a687ff;width:5px;height:5px;border-radius:50%;opacity:0}
+#bubble b:nth-child(odd){background:#d3baff;width:3px;height:3px}
+[data-state="pop"] #bubble b{animation:splash .38s .13s ease-out both}
+@keyframes splash{0%{transform:rotate(var(--angle)) translateY(-42px);opacity:0}20%{opacity:1}100%{transform:rotate(var(--angle)) translateY(var(--reach)) scale(.25);opacity:0}}
+footer{margin-top:16px;gap:12px;justify-content:flex-start}
+#demo{background:#165fc7;color:white;flex:none}
+#clipdemo{padding:14px 0;font-size:13px}
+.line{gap:10px;flex-wrap:wrap;justify-content:flex-start;margin-bottom:10px}
+#sample{display:inline-flex;align-items:center;gap:8px}
+#sample[hidden]{display:none}
+#sample svg{width:60px;height:36px;border-radius:5px}
+@media(prefers-reduced-motion:reduce){#bubble,#bubble:before,#bubble:after,#bubble b{animation:none!important}}
+@media(max-width:480px){.screen{padding:10px}.line{gap:6px}button{padding:8px 9px}footer{font-size:13px}}
+#soundrow label{padding-bottom:8px}
+#soundrow .line{margin-bottom:13px}
+select{font:inherit;min-height:32px;border-radius:7px;color:#1b416f;background:#f4f7fb;border:1px solid #cfd9ea;padding:4px 7px}
+select:disabled{opacity:1;color:#53627a}
+details{margin:12px 0 16px;font-size:13px;color:#455575}
+summary{cursor:pointer}
+details p{line-height:1.65;margin:7px 0}
+@media(max-width:480px){section{padding:0 12px}#soundrow small{max-width:220px}}
+.scenario{display:flex;gap:12px;align-items:center;justify-content:space-between;color:#455575;font-size:13px;margin-bottom:12px}
+.scenario select{max-width:75%}
+#transfer{font-size:13px;margin-top:12px;background:white;border:1px solid #dce1eb;border-radius:14px;padding:12px 15px}
+#transfer .line{justify-content:space-between;margin:0;gap:4px}
+#progress{height:6px;border-radius:6px;overflow:hidden;background:#e1e8f5;margin-top:9px}
+#fill{height:100%;background:linear-gradient(90deg,#7354df,#2279eb 70%,#21afdc);transform:scaleX(0);transform-origin:left;transition:transform 120ms linear}
+#counts{font-variant-numeric:tabular-nums}
+#cancel{font-size:13px}
+#ghost .rim{display:none;position:absolute;inset:-28px -32px;border-radius:50%;mask:radial-gradient(transparent 64%,black 66% 69%,transparent 71%);background:conic-gradient(#9bfaff var(--amount,0%),#1c356688 0)}
+[data-state="copy"] #ghost .rim{display:block}
+#ghost.low #meter{top:auto;bottom:calc(100% + 30px)}
+@media(prefers-reduced-motion:reduce){#fill{transition:none}}
+[hidden]{display:none!important}
+nav{display:flex;margin:16px 0 10px;padding:4px;border-radius:12px;background:#e3e8f1;gap:4px}
+nav button{flex:1;font-size:14px;color:#4d6079;background:transparent}
+nav button[aria-pressed=true]{background:white;color:#143e7a;box-shadow:0 1px 4px #15356b21;font-weight:600}
+#wiring{display:flex;gap:14px;flex-wrap:wrap;margin:12px 0}
+#wiring label{padding:0;border:0;font-size:13px;gap:6px}
+#panel{background:linear-gradient(140deg,#203f78,#1c2a4c);padding:24px;border-radius:16px;color:white;text-align:center}
+#panel[data-focus=mac]{background:linear-gradient(140deg,#403062,#222546)}
+#panel[data-focus=recovery]{background:#51391b}
+#panel small{color:#e2eaff}
+#panel h2{margin:8px 0 14px;font-size:26px}
+#panel button{margin:18px 0 6px;background:white;color:#134da9;font-weight:600;min-width:156px}
+#panel button:focus-visible{outline-offset:4px}
+#screenmessage{display:block;margin:12px 0;line-height:1.65}
+#singleview p{line-height:1.6}
+#singleview select{font-size:13px}
+#singleview .line{justify-content:space-between}
+@media(max-width:480px){#panel{padding:18px 10px}#wiring{gap:10px}}
+</style>
+<main>
+<header><h1>dedge</h1><small>离线交互预览</small></header>
+<nav aria-label="预览模式"><button id="dual" aria-pressed="true">双屏穿越</button><button id="single" aria-pressed="false">单屏切换</button></nav>
+<section>
+<label id="dragrow"><span>跨屏拖文件<small>从 Windows 拖到 Mac，松手后复制</small></span><input type="checkbox" role="switch" id="drag" autocomplete="off"></label>
+<label><span>同步剪贴板<small>文字和图片 · 两端都开启后生效</small></span><input type="checkbox" role="switch" id="clip" autocomplete="off"></label>
+<div id="clipdemo" hidden>
+<div class="line">
+<button id="capture">模拟 Win 截图</button><button id="paste" disabled>模拟 Mac 粘贴</button>
+<span id="sample" hidden><svg viewBox="0 0 120 72" role="img" aria-label="粘贴的示例风景截图"><rect width="120" height="72" fill="#91c7fa"/><circle cx="89" cy="21" r="12" fill="#ffe8a9"/><path fill="#4972b7" d="M0 53L35 20L69 50L87 37L120 58V72H0Z"/><path fill="#254978" d="M0 48L38 61L58 50L91 57L120 40V72H0Z"/></svg>示例图片</span>
+</div>
+<output id="clipstatus">用示例图片体验，不读取系统剪贴板。</output>
+</div>
+<div id="soundrow">
+<label><span>共享电脑声音<small id="soundstatus">单向共享系统声音，不含麦克风</small></span><input type="checkbox" role="switch" id="sound" autocomplete="off"></label>
+<div class="line">
+<select aria-label="声音传输方向" id="route" autocomplete="off">
+<option value="win">Windows → Mac</option><option value="mac">Mac → Windows</option>
+</select>
+<small id="routehint">方向与键鼠来源独立</small>
+</div>
+</div>
+</section>
+<details>
+<summary>网络质量 · 稳定　往返 6 ms　抖动 2 ms（示例）</summary>
+<p>Windows 根据配对连接的心跳计算往返时间中位数。Mac 显示心跳到达间隔，示例为 301 ms。抖动取相邻样本变化的平均值。此页面不会检测实际网络。</p>
+</details>
+<div id="singleview" hidden>
+<div id="wiring">
+<label>Windows<select id="winport"><option>DP</option><option>DP 2</option><option>HDMI 1</option><option>HDMI 2</option></select></label>
+<label>Mac mini<select id="macport"><option>HDMI 2</option><option>HDMI 1</option><option>DP</option><option>DP 2</option></select></label>
+</div>
+<div id="panel" data-focus="windows">
+<small id="video">当前信号 · DP</small><h2 id="host">Windows</h2>
+<div id="keys">键鼠控制 Windows</div><small id="speaker">蓝牙音箱连接 Windows</small>
+<button id="switcher">切到 Mac mini</button>
+<small><span id="binding">Ctrl + Shift + F10</span>　切换　 ·　 F12　收回键鼠</small>
+</div>
+<output id="screenmessage">单屏模式不触边切换。快捷键仅在当前预览页生效。</output>
+<div class="line"><small>切换快捷键</small>
+<div><select id="mods" aria-label="组合键" autocomplete="off"><option>Ctrl + Shift</option><option>Ctrl + Alt</option><option>Alt + Shift</option></select>
+<select id="key" aria-label="主键" autocomplete="off"></select></div></div>
+<div class="line"><small>模拟显示器状态</small><select id="ddc" aria-label="模拟显示器状态">
+<option value="ok">双向切换已验证</option><option value="unverified">尚未验证</option><option value="fail">回切 DP 超时</option></select></div>
+<p>示例设备。实际使用前需核对显示器型号及两个接口，验证双向切换。不会更改当前显示器、蓝牙配对或系统音量。</p>
+</div>
+<div id="dualview">
+<div class="scenario"><span>演示场景</span><select id="batch" aria-label="演示场景" autocomplete="off">
+<option value="small">单个文件</option>
+<option value="large">大文件 · 2.4 GB</option>
+<option value="many">批量 · 36 个文件</option>
+<option value="conflict">批量 · 跳过同名文件</option>
+<option value="native">系统已显示进度窗口</option>
+</select></div>
+<div class="desk" data-state="idle">
+<div class="screen" id="receiver">Mac · 接收端</div>
+<div class="screen">Windows<button id="file" disabled><i class="sheet"></i><span id="name">示例.txt</span></button></div>
+<div id="landed" hidden><i class="sheet"></i><span>示例.txt</span></div>
+<div id="ghost" aria-hidden="true" hidden><div id="bubble" hidden></div><span class="rim"></span><i class="sheet"></i><span id="meter" hidden></span></div>
+</div>
+<div id="transfer" hidden>
+<div class="line"><strong id="items"></strong><span id="counts"></span></div>
+<div id="progress" role="progressbar" aria-label="总复制进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="fill"></div></div>
+</div>
+<footer><button id="cancel" hidden>取消复制</button><button id="demo" disabled>演示文件穿屏</button><output id="status">仅演示，不访问真实文件。</output></footer>
+<p>按 Esc 取消演示。此预览不采集或播放声音。</p>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const file=$('file'),ghost=$('ghost'),drag=$('drag'),demo=$('demo'),bubble=$('bubble')
+const desk=document.querySelector('.desk'),statusLine=$('status'),meter=$('meter'),landed=$('landed')
+const sound=$('sound'),route=$('route')
+let single=false, switching=null, beforeSingle='win'
+const panel=$('panel'), switcher=$('switcher')
+const winport=$('winport'), macport=$('macport'), ddc=$('ddc')
+const mods=$('mods'),key=$('key')
+for(const code of ['F10',...'ABCDEFGHIJKLMNOPQRSTUVWXYZ',...Array.from({length:11},(_,i)=>'F'+(i+1)).filter(k=>k!=='F10')]){
+  key.add(new Option(code,code))
+}
+mods.onchange=key.onchange=()=>{
+  $('binding').textContent=mods.value+' + '+key.value
+  $('screenmessage').value='已更新预览快捷键。若与现有快捷键冲突，可换一个组合。'
+}
+function drawFocus(focus,message){
+  panel.dataset.focus=focus
+  const mac=focus==='mac', trouble=focus==='recovery', waiting=focus==='waiting'
+  const collision=winport.value===macport.value
+  $('video').textContent=waiting?'正在确认信号…':trouble?'当前信号未确认':'当前信号 · '+(mac?macport.value:winport.value)
+  $('host').textContent=waiting?'切换中':trouble?'请手动切回 '+winport.value:mac?'Mac mini':'Windows'
+  $('keys').textContent=mac?'键鼠控制 Mac mini':'键鼠留在 Windows'
+  $('speaker').textContent=mac&&sound.checked?'Mac 声音 → Windows 蓝牙音箱':'蓝牙音箱连接 Windows · 未回传声音'
+  switcher.textContent=trouble?'已手动切回 '+winport.value:waiting?'确认中…':mac?'切回 Windows':'切到 Mac mini'
+  switcher.disabled=waiting||collision||(ddc.value==='unverified'&&!mac&&!trouble)
+  mods.disabled=key.disabled=winport.disabled=macport.disabled=ddc.disabled=focus!=='windows'
+  $('dual').disabled=single&&focus!=='windows'
+  $('screenmessage').value=collision?'两台电脑需要使用不同的输入接口。':
+    ddc.value==='unverified'?'请先验证两个方向都能切换，再启用快捷键。':message
+}
+function chooseSingle(value){
+  if(single===value||panel.dataset.focus!=='windows'||desk.dataset.state!=='idle')return
+  single=value
+  if(value){beforeSingle=route.value;route.value='mac'}
+  else route.value=beforeSingle
+  // End the simulated route explicitly. Never turn audio on when switching modes.
+  sound.checked=false
+  $('dual').setAttribute('aria-pressed',String(!single))
+  $('single').setAttribute('aria-pressed',String(single))
+  $('dualview').hidden=$('dragrow').hidden=single
+  $('singleview').hidden=!single
+  sound.onchange()
+  drawFocus('windows','单屏模式不触边切换。快捷键仅在当前预览页生效。')
+}
+function switchInput(rescue=false){
+  if(!single)return
+  const focus=panel.dataset.focus
+  if(!rescue&&switcher.disabled)return
+  if(rescue&&focus==='windows')return
+  clearTimeout(switching)
+  if(focus==='recovery'){
+    if(!rescue)drawFocus('windows','已确认 Windows 画面。')
+    return
+  }
+  const returning=rescue||focus!=='windows'
+  drawFocus('waiting',returning?'已收回键鼠，正在确认 Windows 画面。':'正在确认 Mac mini 画面，暂不转发键鼠。')
+  switching=setTimeout(()=>{
+    if(returning&&ddc.value==='fail')drawFocus('recovery','已停止声音回传，键鼠已收回。请用显示器按键选回 '+winport.value+'。')
+    else drawFocus(returning?'windows':'mac','信号已确认。碰到屏幕边缘不会切换设备。')
+  },550)
+}
+$('dual').onclick=()=>chooseSingle(false)
+$('single').onclick=()=>chooseSingle(true)
+switcher.onclick=()=>switchInput()
+winport.onchange=macport.onchange=ddc.onchange=()=>drawFocus('windows','模拟接线已更新。')
+sound.onchange=()=>{
+  if(single){
+    route.disabled=true
+    $('soundstatus').textContent=sound.checked?'Mac 画面确认后回传电脑声音':'切到 Mac 时可使用 Windows 蓝牙音箱'
+    $('routehint').textContent='蓝牙配对保留在 Windows'
+    drawFocus(panel.dataset.focus,$('screenmessage').value)
+    return
+  }
+  route.disabled=sound.checked
+  $('soundstatus').textContent=sound.checked
+    ? (route.value==='win'?'Mac 接收 Windows 声音':'Windows 接收 Mac 声音')+'（示意）'
+    : '单向共享系统声音，不含麦克风'
+  $('routehint').textContent=sound.checked?'先关闭共享再换方向':'方向与键鼠来源独立'
+}
+const batch=$('batch')
+const scenarios={
+  small:{name:'示例.txt',count:1,total:288,ms:1650},
+  large:{name:'旅行.mov',count:1,total:2400000000,ms:7600},
+  many:{name:'36 个文件',count:36,total:480000000,ms:6400},
+  conflict:{name:'3 个文件',count:3,total:12000000,ms:3500,skip:1},
+  native:{name:'旅行.mov',count:1,total:2400000000,ms:5600,native:true}
+}
+const scenario=()=>scenarios[batch.value]
+batch.onchange=()=>{
+  $('name').textContent=scenario().name
+  landed.hidden=true
+  statusLine.value='示例数据，不读写真实文件。'
+}
+function size(bytes){
+  if(bytes>=1e9)return (bytes/1e9).toFixed(2)+' GB'
+  if(bytes>=1e6)return (bytes/1e6).toFixed(1)+' MB'
+  if(bytes>=1e3)return (bytes/1e3).toFixed(1)+' KB'
+  return bytes+' B'
+}
+function progress(n){
+  const cfg=scenario()
+  const ratio=Math.max(0,Math.min(1,n/100))
+  const shown=Math.min(99,Math.floor(n))
+  const bytes=Math.floor(cfg.total*ratio)
+  const completed=Math.min(cfg.count-1-(cfg.skip||0),Math.floor(ratio*cfg.count))
+  meter.textContent=ratio===1?'校验中':shown+'%'
+  ghost.style.setProperty('--amount',shown+'%')
+  $('fill').style.transform='scaleX('+shown/100+')'
+  $('progress').setAttribute('aria-valuenow',shown)
+  $('items').textContent=ratio===1?'正在校验最后一项':'已完成 '+completed+' / '+cfg.count+' 项'
+  $('counts').textContent=size(bytes)+' / '+size(cfg.total)
+}
+$('cancel').onclick=()=>cancel()
+const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+for(let i=0;i<12;i++){
+  const bead=document.createElement('b')
+  bead.style.setProperty('--angle',i*30+'deg')
+  bead.style.setProperty('--reach',-(62+17*(i%3)/2)+'px')
+  bubble.append(bead)
+}
+let down=null, pointer=null, frame=0, timer=0, generation=0
+function state(name,message){
+  desk.dataset.state=name
+  if(message)statusLine.value=message
+  $('single').disabled=name!=='idle'
+  batch.disabled=name!=='idle'
+  demo.disabled=!drag.checked||name!=='idle'
+  demo.hidden=name==='copy'
+  $('cancel').hidden=name!=='copy'
+  $('transfer').hidden=name!=='copy'||!!scenario().native
+  file.disabled=!drag.checked||name==='copy'||name==='pop'
+}
+function reset(message){
+  generation++
+  cancelAnimationFrame(frame)
+  clearTimeout(timer)
+  if(pointer!==null&&file.hasPointerCapture(pointer))file.releasePointerCapture(pointer)
+  down=pointer=null
+  ghost.hidden=bubble.hidden=meter.hidden=true
+  ghost.querySelector('i').style.visibility=''
+  file.style.opacity=''
+  state('idle',message)
+}
+function cancel(){
+  if(desk.dataset.state==='idle'&&pointer===null)return
+  reset(desk.dataset.state==='pop'?'已复制到 Mac。':'已取消，没有复制文件。')
+}
+function move(x,y){
+  const r=desk.getBoundingClientRect(), client=$('receiver').getBoundingClientRect()
+  const over=x>=client.left&&x<=client.right&&y>=client.top&&y<=client.bottom
+  ghost.style.left=(x-r.left)+'px'
+  ghost.style.top=(y-r.top)+'px'
+  ghost.classList.toggle('low',y>client.bottom-74)
+  ghost.hidden=false
+  file.style.opacity='.42'
+  bubble.hidden=!over
+  const next=over?'receiver':'source'
+  if(desk.dataset.state!==next)state(next,over?'松手复制到 Mac。':'拖到左侧的 Mac 屏幕。')
+  return over
+}
+function begin(){
+  reset()
+  landed.hidden=true
+  state('source','拖到左侧的 Mac 屏幕。')
+}
+// Demo-only in-memory copy. A native client must await the actual destination commit.
+function copyExample(progress,complete){
+  const src=new TextEncoder().encode('dedge '.repeat(48))
+  const dest=new Uint8Array(src.length)
+  const start=performance.now()
+  let offset=0
+  function tick(now){
+    const end=Math.max(0,Math.min(src.length,Math.floor((now-start)*src.length/scenario().ms)))
+    dest.set(src.subarray(offset,end),offset)
+    offset=end
+    if(end===src.length){
+      progress(100)
+      timer=setTimeout(()=>complete(dest.every((v,i)=>src[i]===v)),320)
+    }
+    else{
+      progress(Math.floor(100*end/src.length))
+      frame=requestAnimationFrame(tick)
+    }
+  }
+  frame=requestAnimationFrame(tick)
+}
+function drop(){
+  pointer=null
+  const ticket=generation
+  state('copy',scenario().native?'系统已显示进度，dedge 仅保留光圈。':'正在复制到 Mac…')
+  meter.hidden=false
+  progress(0)
+  const active=()=>ticket===generation&&desk.dataset.state==='copy'&&drag.checked
+  copyExample(n=>{if(active())progress(n)},ok=>{
+    if(!active())return
+    if(!ok){reset('复制失败，原件已保留。');return}
+    landed.style.left=ghost.style.left
+    landed.style.top=ghost.style.top
+    landed.hidden=false
+    landed.querySelector('span').textContent=scenario().skip?'2 个文件':scenario().name
+    if(scenario().skip){
+      reset('已复制 2 项。同名文件「记录.txt」已跳过，未覆盖。')
+      return
+    }
+    meter.hidden=true
+    ghost.querySelector('i').style.visibility='hidden'
+    file.style.opacity=''
+    state('pop','已复制 '+scenario().count+' 项到 Mac，Windows 原件保留。')
+    if(reduced.matches)reset()
+    else timer=setTimeout(()=>reset(),560)
+  })
+}
+function play(){
+  if(demo.disabled||pointer!==null)return
+  begin()
+  const r=desk.getBoundingClientRect(),start=performance.now()
+  function step(t){
+    const p=Math.max(0,Math.min(1,(t-start)/2050))
+    const pos=reduced.matches?(p < .33 ? .75 : .23):.75-.52*(.5-.5*Math.cos(Math.PI*p))
+    move(r.left+r.width*pos,r.top+r.height*.52)
+    if(p<1)frame=requestAnimationFrame(step)
+    else drop()
+  }
+  frame=requestAnimationFrame(step)
+}
+drag.onchange=()=>reset(drag.checked?'可拖动示例文件，或按左侧按钮演示。':'已关闭拖放演示。')
+file.onpointerdown=e=>{
+  if(!drag.checked||e.button!==0||!e.isPrimary||desk.dataset.state!=='idle')return
+  down={x:e.clientX,y:e.clientY}
+  pointer=e.pointerId
+  file.setPointerCapture(pointer)
+}
+file.onpointermove=e=>{
+  if(e.pointerId!==pointer)return
+  if(!(e.buttons&1)){cancel();return}
+  if(down){
+    if(Math.hypot(e.clientX-down.x,e.clientY-down.y)<5)return
+    down=null
+    landed.hidden=true
+  }
+  move(e.clientX,e.clientY)
+}
+file.onpointerup=e=>{
+  if(e.pointerId!==pointer)return
+  if(down){reset();return}
+  if(move(e.clientX,e.clientY))drop()
+  else cancel()
+}
+file.onpointercancel=file.onlostpointercapture=e=>{if(e.pointerId===pointer)cancel()}
+file.onclick=e=>{if(e.detail===0)play()}
+demo.onclick=play
+window.onblur=cancel
+window.onresize=()=>{cancel();landed.hidden=true}
+window.onkeydown=e=>{
+  if(!single){if(e.key==='Escape')cancel();return}
+  const rescue=e.key==='F12'
+  const match=!e.metaKey&&e.ctrlKey===mods.value.includes('Ctrl')&&
+    e.altKey===mods.value.includes('Alt')&&e.shiftKey===mods.value.includes('Shift')&&
+    e.code===(key.value.length===1?'Key'+key.value:key.value)
+  if(!rescue&&(!match||e.isComposing||e.getModifierState('AltGraph')))return
+  e.preventDefault()
+  if(!e.repeat)switchInput(rescue)
+}
+$('clip').onchange=()=>{
+  $('clipdemo').hidden=!$('clip').checked
+  $('paste').disabled=$('sample').hidden=true
+  $('clipstatus').value='用示例图片体验，不读取系统剪贴板。'
+}
+$('capture').onclick=()=>{
+  $('sample').hidden=true
+  $('paste').disabled=false
+  $('clipstatus').value='截图已同步到模拟剪贴板，可以在 Mac 粘贴。'
+}
+$('paste').onclick=()=>{
+  $('sample').hidden=false
+  $('clipstatus').value='已粘贴示例图片，无需保存文件。'
+}
+if(location.hash==='#single')chooseSingle(true)
+</script>
+</html>

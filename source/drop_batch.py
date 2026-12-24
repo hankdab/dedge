@@ -1,0 +1,176 @@
+"""Offline candidate for a native copy-only drop, one TLS stream per gesture.
+
+The source only exposes readers for previously selected, numbered files. No path
+crosses the data stream. The OS adapter must supply the exact native callback URLs.
+The filesystem writer here is for private test directories, not an Explorer sink.
+"""
+from dataclasses import dataclass
+import hashlib
+import os
+from pathlib import Path
+import struct
+import tempfile
+import unicodedata
+from uuid import UUID
+
+CHUNK = 256 * 1024
+REQUEST = struct.Struct("!16sI")
+SIZE = struct.Struct("!I")
+DONE = 0xffffffff
+
+
+@dataclass(frozen=True)
+class Entry:
+    name: str
+    size: int
+
+    def __post_init__(self):
+        if (type(self.name) is not str or not self.name or self.name.endswith((" ", ".")) or
+                len(self.name.encode("utf-8")) > 255 or
+                any(c in '/\\:*?"<>|' or ord(c)<32 for c in self.name) or
+                type(self.size) is not int or not 0 <= self.size <= 2**63-1):
+            raise ValueError("Unsupported file metadata")
+
+
+@dataclass(frozen=True)
+class Progress:
+    total: int
+    written: int
+    count: int
+    completed: int
+    skipped: tuple
+
+    @property
+    def percent(self):
+        if self.completed == self.count:
+            return 100
+        return min(99, self.written * 100 // self.total) if self.total else 0
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Drop:
+    """A single-use transfer ticket minted by the paired drag controller."""
+    def __init__(self, ticket, entries, *, handoff=False, physical_up=False, enabled=False):
+        if (not isinstance(ticket, UUID) or not 0 < len(entries) <= 4096 or
+                not all(isinstance(item,Entry) for item in entries)):
+            raise ValueError("Invalid file offer")
+        self.ticket = ticket.bytes
+        self.entries = tuple(entries)
+        self.ready = all(v is True for v in (handoff,physical_up,enabled))
+        self.started = False
+
+    def _begin(self, channel, mode):
+        if not self.ready or self.started or not channel.active or channel.mode != mode:
+            raise Cancelled()
+        self.started = True
+
+    def cancel(self):
+        self.ready = False
+
+    def _check(self, channel):
+        if not self.ready or not channel.active:
+            raise Cancelled()
+
+    def serve(self, channel, open_selected):
+        self._begin(channel, "file-source")
+        previous = -1
+        while True:
+            ticket, index = REQUEST.unpack(channel._read(REQUEST.size))
+            self._check(channel)
+            if ticket != self.ticket:
+                raise ValueError("Wrong gesture")
+            if index == DONE:
+                return
+            if index <= previous or index >= len(self.entries):
+                raise ValueError("Unknown or repeated item")
+            previous = index
+            left = self.entries[index].size
+            digest = hashlib.sha256()
+            with open_selected(index) as reader:
+                while left:
+                    self._check(channel)
+                    block = reader.read(min(CHUNK,left))
+                    if not block or len(block) > min(CHUNK,left):
+                        raise ValueError("Source length changed")
+                    left -= len(block)
+                    digest.update(block)
+                    channel.stream.sendall(SIZE.pack(len(block))+block)
+                if reader.read(1):
+                    raise ValueError("Source grew during transfer")
+                self._check(channel)
+                channel.stream.sendall(SIZE.pack(0)+digest.digest())
+
+    def receive(self, channel, native_urls, private_root, report):
+        self._begin(channel, "file-sink")
+        if len(native_urls) != len(self.entries):
+            raise ValueError("Incomplete native drop")
+        root = Path(private_root).resolve(strict=True)
+        total = sum(item.size for item in self.entries)
+        targets = []
+        for item,url in zip(self.entries,native_urls):
+            path = Path(url)
+            parent = path.parent.resolve(strict=True)
+            if (not path.is_absolute() or path.name != item.name or path.parent != parent or
+                    not parent.is_relative_to(root) or not parent.is_dir()):
+                raise ValueError("Destination not approved")
+            targets.append(path)
+
+        copied = written = 0
+        skipped = []
+        seen = set()
+        def emit():
+            progress = Progress(total,written,len(self.entries),copied,tuple(skipped))
+            report(progress)
+            return progress
+
+        emit()
+        for index,(item,target) in enumerate(zip(self.entries,targets)):
+            self._check(channel)
+            identity = unicodedata.normalize("NFC",str(target)).casefold()
+            if identity in seen or os.path.lexists(target):
+                skipped.append(index)
+                emit()
+                continue
+            seen.add(identity)
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=target.parent,prefix=".dedge-",delete=False) as f:
+                    tmp = f.name
+                    self._check(channel)
+                    channel.stream.sendall(REQUEST.pack(self.ticket,index))
+                    left = item.size
+                    digest = hashlib.sha256()
+                    while True:
+                        self._check(channel)
+                        length, = SIZE.unpack(channel._read(SIZE.size))
+                        if length == 0:
+                            break
+                        if length > CHUNK or length > left:
+                            raise ValueError("Unexpected file length")
+                        block = channel._read(length)
+                        self._check(channel)
+                        digest.update(block)
+                        f.write(block)
+                        left -= length
+                        written += length
+                        emit()
+                    if left or digest.digest() != channel._read(32):
+                        raise ValueError("File verification failed")
+                    f.flush()
+                    os.fsync(f.fileno())
+                self._check(channel)
+                try:
+                    os.link(tmp,target)  # no-replace even if the name appeared after preflight
+                except FileExistsError:
+                    skipped.append(index)
+                else:
+                    copied += 1
+            finally:
+                if tmp is not None:
+                    os.unlink(tmp)
+            emit()
+        channel.stream.sendall(REQUEST.pack(self.ticket,DONE))
+        return Progress(total,written,len(self.entries),copied,tuple(skipped))
