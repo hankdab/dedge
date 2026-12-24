@@ -9,8 +9,8 @@ from bridge import DEAD, HEARTBEAT
 class LinkQuality:
     """Per connection, on its transport thread. All timestamps are monotonic seconds.
 
-    Protocol 3 uses ordered TLS, one pong for each ping, no identifiers. Only the
-    sender can measure RTT. The receiver reports local heartbeat arrival spacing.
+    Protocol 4 pairs every pulse, acknowledgment and return echo with a sequence.
+    Both ends time their own round trips. The older protocol 3 uses arrival spacing on Mac.
     """
     def __init__(self):
         self._pending = deque()
@@ -49,7 +49,7 @@ class LinkQuality:
         self._reported = now
         return self.summary()
 
-    def summary(self):
+    def summary(self,*,detail=False):
         if len(self._samples) < 5:
             return "网络质量 · 采样中"
         times = list(self._samples)
@@ -63,4 +63,5 @@ class LinkQuality:
         elif excess > 35 or jitter > 10:
             level = "轻微波动" if not self._rtt or jitter > 10 else "延迟略高"
         metric = "往返" if self._rtt else "心跳间隔"
-        return f"网络质量 · {level} · {metric}中位数 {typical} ms · 抖动 {jitter} ms"
+        tail=f" · P95 {p95} ms" if detail else ""
+        return f"网络质量 · {level} · {metric}中位数 {typical} ms{tail} · 抖动 {jitter} ms"

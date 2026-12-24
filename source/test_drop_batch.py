@@ -119,6 +119,39 @@ class BatchTests(test_share_channel.PairFixture):
         self.assertEqual(target.read_bytes(),b"late")
         self.assertEqual(list(self.target.iterdir()),[target])
 
+    def test_aborted_source_close_never_commits_a_valid_checksum(self):
+        from contextlib import contextmanager
+        from drop_batch import REQUEST
+        entry=Entry("name.bin",4)
+        @contextmanager
+        def reader():
+            yield BytesIO(b"abcd")
+            raise ValueError("file changed before close")
+        transmitted=[]
+        channel=SimpleNamespace(mode="file-source",active=True,
+            _read=lambda n:REQUEST.pack(self.token.bytes,0),
+            stream=SimpleNamespace(sendall=transmitted.append))
+        with self.assertRaisesRegex(ValueError,"file changed"):
+            armed(self.token,[entry]).serve(channel,lambda _:reader())
+        self.assertEqual(transmitted,[SIZE.pack(4)+b"abcd"])
+        with self.assertRaises(ValueError):
+            armed(self.token,[Entry("huge",2**63-1),entry])
+
+    @unittest.skipIf(os.name=="nt","Windows denies renames of open temporary files")
+    def test_replaced_temporary_path_is_never_committed_or_removed(self):
+        entry=Entry("name.bin",4)
+        target=self.target/entry.name
+        displaced=self.target/"moved"
+        def update(progress):
+            if progress.written and not displaced.exists():
+                temp=next(self.target.glob(".dedge-*"))
+                temp.rename(displaced)
+                temp.write_bytes(b"unrelated")
+        with self.assertRaises(Cancelled):
+            armed(self.token,[entry]).receive(fake(b"copy"),[target],self.root,update)
+        self.assertFalse(target.exists())
+        self.assertEqual(next(self.target.glob(".dedge-*")).read_bytes(),b"unrelated")
+
     def test_64bit_and_zero_size_progress(self):
         self.assertEqual(Progress(8*1024**3,4*1024**3,2,1,()).percent,50)
         self.assertEqual(Progress(0,0,3,2,()).percent,0)

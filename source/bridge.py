@@ -36,7 +36,7 @@ def office_ip(s):
     a = ipaddress.IPv4Address(s)
     allowed = any(a in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
     if not allowed:
-        raise ValueError("Only a manually specified private IPv4 address is accepted")
+        raise ValueError("Only a private IPv4 address is accepted")
     return str(a)
 
 def packet(event):

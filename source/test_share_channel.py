@@ -13,7 +13,7 @@ import zlib
 import test_tls
 from bridge import tls_context
 from clipboard_image import Bitmap, HEADER as DIB, from_dib, to_dibv5, windows_image
-from share_channel import (AUDIO_BYTES, Channel, HEADER, IMAGE, MAGIC, Playout,
+from share_channel import (AUDIO_FRAMES, AUDIO_BYTES, Channel, HEADER, IMAGE, MAGIC, Playout,
                            SILENCE, decode, encode)
 
 
@@ -26,7 +26,7 @@ def screenshot():
 def tone(block):
     # Distinct L/R synthetic samples, never played to an output device.
     return b"".join(struct.pack("<hh", *(round(8000 * math.sin(2*math.pi*f*i/48000))
-                       for f in (440, 660))) for i in range(480*block, 480*(block+1)))
+                       for f in (440, 660))) for i in range(AUDIO_FRAMES*block, AUDIO_FRAMES*(block+1)))
 
 
 class FormatTests(unittest.TestCase):
@@ -77,6 +77,20 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(from_dib(to_dibv5(value)),value)
         header,data=encode(value,1)
         self.assertEqual(decode(io.BytesIO(header+data).read,1),value)
+
+    def test_lossless_photo_noise_and_compressible_screen(self):
+        pixels=bytearray(os.urandom(512*384*4))
+        for kind in ("noise","photo","screen"):
+            if kind=="photo":
+                pixels[3::4]=bytes([255])*(512*384)
+            if kind=="screen":
+                pixels=bytearray(bytes([0,122,255,255])*(512*384))
+            image=Bitmap(512,384,bytes(pixels))
+            header,body=encode(image,7)
+            self.assertEqual(decode(io.BytesIO(header+body).read,7),image)
+            self.assertEqual(zlib.decompress(body),image.rgba)
+            if kind=="screen":
+                self.assertLess(len(body),len(pixels)//10)
 
     def test_audio_underrun_late_and_disabled(self):
         q = Playout()

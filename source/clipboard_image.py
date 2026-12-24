@@ -28,7 +28,7 @@ class Bitmap:
             raise ValueError("Incomplete image")
 
 
-def from_dib(data):
+def dib_layout(data):
     """Packed Windows CF_DIB or CF_DIBV5, uncompressed screenshots only."""
     if type(data) is not bytes or len(data) < HEADER.size:
         raise ValueError("Incomplete DIB header")
@@ -55,6 +55,11 @@ def from_dib(data):
     expected = stride * abs(h)
     if length not in (0, expected) or len(data) < start + expected:
         raise ValueError("Incomplete DIB pixels")
+    return count,w,h,start,stride,bits,alpha
+
+
+def from_dib(data):
+    count,w,h,start,stride,bits,alpha=dib_layout(data)
     out = bytearray(count)
     step = bits // 8
     for y in range(abs(h)):

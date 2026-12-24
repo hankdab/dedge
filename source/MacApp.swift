@@ -1,15 +1,8 @@
 import AppKit
 import CoreGraphics
+import Network
 import Foundation
 
-enum ScreenSide: String {
-    case left, right
-    func exitX(_ b:CGRect)->CGFloat {self == .left ? b.maxX-1 : b.minX}
-    func startX(_ b:CGRect)->CGFloat {exitX(b)+(self == .left ? -2 : 2)}
-    func inward(_ x:CGFloat,_ b:CGRect)->CGFloat {(x-exitX(b))*(self == .left ? -1 : 1)}
-    func outward(_ dx:Int)->Bool {self == .left ? dx>0 : dx<0}
-    var directionText:String {self == .left ? "从 Windows 左缘进入 Mac，Mac 右缘返回。" : "从 Windows 右缘进入 Mac，Mac 左缘返回。"}
-}
 struct ReturnMotion {
     private var away=false
     mutating func observe(_ predictedX:CGFloat, dx:Int, display:CGRect, side:ScreenSide, permitted:Bool)->Bool {
@@ -131,14 +124,10 @@ private struct ConnectionSettings:Codable, Equatable {
     var local=""
     var pairingPath:String?=nil
     var onboardingDismissed:Bool?=nil
+    var sharing:SharingPlan?=nil
 
-    static func isPrivate(_ value:String)->Bool {
-        let parts=value.split(separator:".",omittingEmptySubsequences:false)
-        let nums=parts.compactMap{Int($0)}
-        guard parts.count==4,nums.count==4,nums.allSatisfy({(0...255).contains($0)}),
-              nums.map(String.init).joined(separator:".")==value else {return false}
-        return nums[0]==10 || (nums[0]==192 && nums[1]==168) || (nums[0]==172 && (16...31).contains(nums[1]))
-    }
+    var automaticLocal:Bool?=nil
+    static func isPrivate(_ value:String)->Bool {LocalIPv4.allowed(value)}
 
     var valid:Bool {
         let pairValid=(host.isEmpty && local.isEmpty) ||
@@ -162,7 +151,16 @@ private struct ConnectionPreferences {
         guard settings.valid else {throw CocoaError(.fileWriteInvalidFileName)}
         _=try load()  // A damaged existing settings file is not overwritten.
         try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-        try JSONEncoder().encode(settings).write(to:file,options:.atomic)
+        let encoded=try JSONEncoder().encode(settings)
+        var existing:[String:Any]=[:]
+        if FileManager.default.fileExists(atPath:file.path) {
+            existing=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? [String:Any] ?? [:]
+        }
+        let current=try JSONSerialization.jsonObject(with:encoded) as! [String:Any]
+        for key in ["host","local","pairingPath","onboardingDismissed","sharing","automaticLocal"] {existing[key]=current[key]}
+        let merged=try JSONSerialization.data(withJSONObject:existing,options:[.sortedKeys])
+        guard merged.count<=65536 else {throw CocoaError(.fileWriteUnknown)}
+        try merged.write(to:file,options:.atomic)
     }
 }
 
@@ -205,10 +203,67 @@ private enum LinkState {
     }
 }
 
-final class App: NSObject, NSApplicationDelegate {
+@MainActor
+final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     let title="dedge"
     let host=NSTextField(string:"")
-    let bind=NSTextField(string:"")
+    let bind=NSComboBox()
+    private let detect=NSButton(title:"自动识别",target:nil,action:nil)
+    private var automaticLocal=true
+    private var addresses=[LocalIPv4]()
+    private var editingAddresses=false
+    private let pathChanges=NWPathMonitor()
+    private var lastAddressHint:String?
+    private func refreshAddressHint() {
+        guard child==nil,retiring==nil,preferencesReadable,
+              stateTitle.stringValue==LinkState.idle.label else {return}
+        let hint=LocalIPv4.hint(addresses,local:bind.stringValue.trimmingCharacters(in:.whitespaces),
+                                peer:host.stringValue.trimmingCharacters(in:.whitespaces))
+        if let hint {
+            if status.stringValue != hint {show(.idle,hint)}
+        } else if status.stringValue==lastAddressHint {
+            show(.idle,"先在 Windows 启用共享，再从这里连接。")
+        }
+        lastAddressHint=hint
+    }
+
+    private func identify(_ refresh:Bool) {
+        guard child==nil,retiring==nil else {return}
+        editingAddresses=true
+        defer {editingAddresses=false;refreshAddressHint()}
+        if refresh {
+            if !previewOnly {addresses=LocalIPv4.interfaces()}
+            let old=bind.stringValue
+            bind.removeAllItems()
+            bind.addItems(withObjectValues:Array(Set(addresses.map(\.ip))).sorted())
+            bind.stringValue=old
+        }
+        guard automaticLocal else {return}
+        let peer=host.stringValue.trimmingCharacters(in:.whitespaces)
+        bind.stringValue=LocalIPv4.choose(addresses,peer:peer) ?? ""
+        bind.placeholderString=addresses.isEmpty ? "未识别，请手动输入" : "请选择本机网卡地址"
+        bind.toolTip="从本机已连接的以太网或 Wi-Fi 识别，可手动选择或输入。"
+    }
+    @objc private func detectLocal() {
+        guard child==nil,retiring==nil else {return}
+        automaticLocal=true
+        identify(true)
+        if let hint=LocalIPv4.hint(addresses,local:bind.stringValue,peer:host.stringValue.trimmingCharacters(in:.whitespaces)) {
+            show(.idle,hint)
+            lastAddressHint=hint
+        } else if bind.stringValue.isEmpty {
+            show(.idle,addresses.isEmpty ? "未识别到可用内网地址，请检查网络或手动输入。" :
+                    "请填写对端地址，或从本机下拉菜单选择网卡地址。")
+        } else {show(.idle,"已自动填写本机 IPv4。对端地址首次填写，连接后保存。")}
+    }
+    func controlTextDidChange(_ note:Notification) {
+        guard !editingAddresses,child==nil else {return}
+        if note.object as? NSControl === host {identify(false)}
+        if note.object as? NSControl === bind {automaticLocal=false;refreshAddressHint()}
+    }
+    func comboBoxSelectionDidChange(_ note:Notification) {
+        if !editingAddresses && bind.indexOfSelectedItem>=0 {automaticLocal=false;refreshAddressHint()}
+    }
     private let stateTitle=NSTextField(labelWithString:"未连接")
     private let stateIcon=NSImageView()
     let status=NSTextField(wrappingLabelWithString:"先在 Windows 启用共享，再从这里连接。")
@@ -216,7 +271,7 @@ final class App: NSObject, NSApplicationDelegate {
     private let leftName=NSTextField(labelWithString:"Windows")
     private let rightName=NSTextField(labelWithString:"Mac")
     private let layoutHint=NSTextField(wrappingLabelWithString:"屏幕左右位置由 Windows 端选择，连接后显示。")
-    private let versionLabel=NSTextField(labelWithString:"v0.3.2 候选")
+    private let versionLabel=NSTextField(labelWithString:"v0.4 候选")
     let start=NSButton(title:"连接到 Windows",target:nil,action:nil)
     let stop=NSButton(title:"断开连接",target:nil,action:nil)
     let access=NSButton(title:"设备控制和数据访问…",target:nil,action:nil)
@@ -226,11 +281,111 @@ final class App: NSObject, NSApplicationDelegate {
     private let captureOnly:Bool
     private let preferences:ConnectionPreferences?
     private var saved=ConnectionSettings()
+    private var pendingAddresses:(host:String,local:String,automatic:Bool)?
     private var guideShown=false
     private var preferencesReadable=true
     let pairingButton=NSButton(title:"选择配对目录…",target:nil,action:nil)
     let pairingLabel=NSTextField(labelWithString:"使用默认配对目录")
-    let input=InputSink()
+    var input=InputSink()
+    private let source=SourceInput()
+    private let modePicker=NSPopUpButton()
+    private let soundPicker=NSPopUpButton()
+    private let clip=NSButton(checkboxWithTitle:"剪贴板",target:nil,action:nil)
+    private let files=NSButton(checkboxWithTitle:"拖文件",target:nil,action:nil)
+    private let escape=NSTextField(labelWithString:"F12  返回 Windows")
+    private let featureNote=NSTextField(labelWithString:"共享功能需两端同时开启")
+    private var retiring:Process?
+    private var negotiated:SharingPlan?
+    private var clipboard:SessionClipboard?
+    private var dragFiles:SessionFiles?
+    private var endpoint:FeatureEndpoint?
+    private var audio:SessionAudio?
+    private func audioFocus(_ isMac:Bool,id:UUID) {
+        guard !previewOnly,let plan=negotiated,plan.sound != "off",let endpoint,session==id else {return}
+        if plan.single && !isMac {
+            audio?.stop();audio=nil;return
+        }
+        guard audio==nil else {return}
+        let service=SessionAudio {[weak self] message in
+            guard let self,self.session==id else {return}
+            self.featureNote.stringValue=message
+            self.audio=nil
+        }
+        audio=service
+        do {try service.start(endpoint,source:plan.sound=="mac")}
+        catch {service.stop();audio=nil;featureNote.stringValue="系统声音启动失败"}
+    }
+    private func beginFeatures(_ plan:SharingPlan,_ token:String,id:UUID) {
+        guard !previewOnly,plan.clipboard || plan.sound != "off" || plan.files else {return}
+        let keys=["mac.crt","mac.key","win.crt"].map{pairing.appendingPathComponent($0).path}
+        guard let remote=FeatureEndpoint(arguments:[saved.host,saved.local]+keys,token:token) else {
+            featureNote.stringValue="共享组件缺失，仅使用键鼠。";return
+        }
+        endpoint=remote
+        if plan.files && !plan.single {
+            let files=SessionFiles(input.side,bounds:CGDisplayBounds(CGMainDisplayID())) {[weak self] message in
+                guard let self,self.session==id else {return}
+                self.featureNote.stringValue=message
+            }
+            do {
+                try files.start(remote,source:plan.reverse)
+                dragFiles=files
+                if plan.reverse {
+                    source.fileMotion={[weak files] pos,dx,dy in files?.motion(pos,dx:dx,dy:dy) ?? false}
+                    source.fileUp={[weak files] in files?.up()}
+                    source.fileCancel={[weak files] in files?.cancel()}
+                }
+            } catch {featureNote.stringValue="文件通道未启动"}
+        }
+        if !plan.single {audioFocus(false,id:id)}
+        if plan.clipboard {
+            let service=SessionClipboard(.general) {[weak self] in
+                guard let self,self.session==id else {return}
+                self.featureNote.stringValue="剪贴板通道已断开"
+                self.clipboard=nil
+            }
+            do {try service.start(remote);clipboard=service}
+            catch {featureNote.stringValue="剪贴板启动失败"}
+        }
+    }
+    private var selection:SharingPlan {
+        SharingPlan(selection:modePicker.indexOfSelectedItem,clipboard:clip.state == .on,
+                    soundIndex:soundPicker.indexOfSelectedItem,files:files.state == .on)
+    }
+    private func restoreSharing(_ plan:SharingPlan) {
+        modePicker.selectItem(at:plan.single ? 2 : plan.reverse ? 1 : 0)
+        clip.state=plan.clipboard ? .on : .off
+        files.state=plan.files ? .on : .off
+        soundPicker.selectItem(at:SharingPlan.soundValues.firstIndex(of:plan.sound) ?? 0)
+        updateControls(false)
+    }
+    private func updateControls(_ running:Bool) {
+        let single=selection.single
+        if single {
+            files.state = .off
+            if soundPicker.indexOfSelectedItem==2 {soundPicker.selectItem(at:0)}
+        }
+        for view in [modePicker,soundPicker,clip,files] as [NSControl] {view.isEnabled = !running}
+        files.isEnabled = !running && !single
+        soundPicker.item(at:2)?.isEnabled = !single
+        escape.stringValue=selection.reverse ? "F12  返回 Mac" : "F12  返回 Windows"
+        escape.setAccessibilityLabel("按 "+escape.stringValue)
+        featureNote.stringValue=running ? "断开连接后可更改设置" : single ? "单屏模式不允许越界" : "共享功能需两端同时开启"
+    }
+    @objc private func sharingChanged() {
+        guard child==nil,retiring==nil else {return}
+        updateControls(false)
+        var next=saved
+        next.sharing=selection
+        do {
+            try preferences?.save(next)
+            saved=next
+            show(.idle,selection.single ? "在 Windows 校准信号源并设置切换快捷键。" : "请在两端选择相同的模式和键鼠来源。")
+        } catch {
+            restoreSharing(saved.sharing ?? .standard)
+            show(.error,"无法保存共享选项，已保留原设置。")
+        }
+    }
     var pairing=FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/OfficeInputBridge/pairing",isDirectory:true)
     var window:NSWindow!
@@ -292,23 +447,34 @@ final class App: NSObject, NSApplicationDelegate {
         #if !DEDGE_PREVIEW
         if window?.isVisible == true { NSAccessibility.post(element:status,notification:.valueChanged) }
         #endif
-        let macFirst=(side == .left)
+        if selection.single {
+            symbol(leftImage,"desktopcomputer",30,.labelColor)
+            symbol(rightImage,"macmini",30,.labelColor)
+            symbol(seam,"rectangle.on.rectangle",18,.controlAccentColor)
+            leftName.stringValue="Windows";rightName.stringValue="Mac"
+            layoutHint.stringValue="共用一台显示器。仅用 Windows 端快捷键切换，鼠标和文件都不能越界。"
+            return
+        }
+        let macFirst=(side != .right)
         symbol(leftImage,macFirst ? "macbook" : "desktopcomputer",30,.labelColor)
         symbol(rightImage,macFirst ? "desktopcomputer" : "macbook",30,.labelColor)
         leftName.stringValue=macFirst ? "Mac" : "Windows"
         rightName.stringValue=macFirst ? "Windows" : "Mac"
         symbol(seam,side == nil ? "ellipsis" : "arrow.left.arrow.right",18,side == nil ? .tertiaryLabelColor : .controlAccentColor)
         layoutHint.stringValue=side?.directionText ?? "示意图。实际左右位置连接后读取 Windows 设置。"
+        if let side,selection.reverse {
+            layoutHint.stringValue=side == .left ? "从 Mac 右缘进入 Windows，Windows 左缘返回。" : "从 Mac 左缘进入 Windows，Windows 右缘返回。"
+        }
     }
     func makeWindow() {
-        window=NSWindow(contentRect:NSRect(x:0,y:0,width:648,height:600),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-        window.contentView=Surface(frame:NSRect(x:0,y:0,width:648,height:600))
+        window=NSWindow(contentRect:NSRect(x:0,y:0,width:648,height:635),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        window.contentView=Surface(frame:NSRect(x:0,y:0,width:648,height:635))
         window.title=title;window.center();window.isReleasedWhenClosed=false
-        window.contentMinSize=NSSize(width:552,height:536)
+        window.contentMinSize=NSSize(width:568,height:602)
         let wordmark=text("dedge",size:32,weight:.semibold)
-        let tagline=text("消除边界，一套键鼠跨两屏",size:15)
+        let tagline=text("消除边界，一套键鼠，两台电脑",size:15)
         tagline.textColor = .secondaryLabelColor
-        versionLabel.stringValue=previewOnly ? "离线预览 · v0.3.2" : "v0.3.2 候选"
+        versionLabel.stringValue=previewOnly ? "离线预览 · v0.4" : "v0.4 候选"
         versionLabel.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
         versionLabel.textColor = .secondaryLabelColor
         let elastic=NSView();elastic.setContentHuggingPriority(.defaultLow,for:.horizontal)
@@ -319,7 +485,21 @@ final class App: NSObject, NSApplicationDelegate {
         status.textColor = .secondaryLabelColor
         let stateRow=horizontal([stateIcon,vertical([stateTitle,status],spacing:4)],spacing:11)
 
-        let diagramLabel=text("屏幕位置",size:13,weight:.semibold)
+        modePicker.addItems(withTitles:["双屏 · Windows 键鼠","双屏 · Mac 键鼠","单屏 · Windows 键鼠"])
+        modePicker.setAccessibilityLabel("模式与键鼠来源")
+        soundPicker.addItems(withTitles:["声音关闭","Mac → Windows","Windows → Mac"])
+        soundPicker.autoenablesItems=false
+        soundPicker.setAccessibilityLabel("系统声音方向")
+        clip.toolTip="只同步连接后新复制的文字和图片。两端都要开启。"
+        files.toolTip="仅在双屏模式下接收真实文件拖动，松开后复制到选定位置。"
+        soundPicker.toolTip="只共享系统播放的声音，不共享麦克风。"
+        for control in [modePicker,soundPicker,clip,files] as [NSControl] {
+            control.target=self;control.action=#selector(sharingChanged)
+        }
+        let menuSpacer=NSView();menuSpacer.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        let diagramLabel=horizontal([text("共享模式",size:13,weight:.semibold),menuSpacer,modePicker],spacing:12)
+        let shareSpacer=NSView();shareSpacer.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        let shareRow=horizontal([clip,files,shareSpacer,text("系统声音"),soundPicker],spacing:12)
         let tile1=NSStackView(views:[leftImage,leftName]), tile2=NSStackView(views:[rightImage,rightName])
         for tile in [tile1,tile2] {tile.orientation = .vertical;tile.alignment = .centerX;tile.spacing=4}
         for name in [leftName,rightName] {name.font = .systemFont(ofSize:13,weight:.medium)}
@@ -345,25 +525,33 @@ final class App: NSObject, NSApplicationDelegate {
         let guideSpacer=NSView();guideSpacer.setContentHuggingPriority(.defaultLow,for:.horizontal)
         let guide=NSButton(title:"设置引导…",target:self,action:#selector(showSetupGuide))
         let settingsHeading=horizontal([connectionLabel,guideSpacer,guide],spacing:8)
-        host.placeholderString="输入 Windows 办公网 IPv4";bind.placeholderString="输入本机 Mac 办公网 IPv4"
-        host.setAccessibilityLabel("Windows 办公网 IPv4");bind.setAccessibilityLabel("本机 Mac 办公网 IPv4")
+        host.placeholderString="首次输入对端 Windows 地址";bind.placeholderString="自动识别，亦可手动输入"
+        host.delegate=self;bind.delegate=self
+        bind.completes=false
+        detect.target=self;detect.action=#selector(detectLocal)
+        detect.setAccessibilityLabel("重新自动识别本机 Mac IPv4")
+        detect.toolTip="只读取本机网卡，自动匹配 Windows 所在网段"
+        host.setAccessibilityLabel("Windows 局域网 IPv4");bind.setAccessibilityLabel("本机 Mac 局域网 IPv4")
         for field in [host,bind] {
             field.font = .monospacedDigitSystemFont(ofSize:13,weight:.regular)
             field.widthAnchor.constraint(greaterThanOrEqualToConstant:224).isActive=true
             field.controlSize = .regular
         }
-        let form=NSGridView(views:[[text("Windows IPv4"),host],[text("本机 Mac IPv4"),bind]])
+        let localRow=horizontal([bind,detect],spacing:8)
+        bind.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        let form=NSGridView(views:[[text("Windows IPv4"),host],[text("本机 Mac IPv4"),localRow]])
         form.rowSpacing=9;form.columnSpacing=15;form.column(at:1).xPlacement = .fill
 
         pairingLabel.lineBreakMode = .byTruncatingMiddle
         pairingLabel.font = .systemFont(ofSize:12);pairingLabel.textColor = .secondaryLabelColor
         pairingLabel.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         let toolsRow=horizontal([pairingButton,pairingLabel,access],spacing:10)
-        let escape=text("F12  返回 Windows",size:13,weight:.medium)
-        escape.setAccessibilityLabel("按 F12 返回 Windows")
-        let noFiles=text("仅共享键鼠，暂不支持拖文件",size:12)
-        noFiles.textColor = .secondaryLabelColor
-        let footLabel=vertical([escape,noFiles],spacing:4)
+        escape.font = .systemFont(ofSize:13,weight:.medium)
+        featureNote.lineBreakMode = .byTruncatingTail
+        featureNote.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        featureNote.font = .systemFont(ofSize:12)
+        featureNote.textColor = .secondaryLabelColor
+        let footLabel=vertical([escape,featureNote],spacing:4)
         let footSpacer=NSView();footSpacer.setContentHuggingPriority(.defaultLow,for:.horizontal)
         let footer=horizontal([footLabel,footSpacer,stop,start],spacing:12)
 
@@ -375,10 +563,10 @@ final class App: NSObject, NSApplicationDelegate {
         window.initialFirstResponder=host
         window.defaultButtonCell=start.cell as? NSButtonCell
         let firstLine=separator(),lastLine=separator()
-        let elements=vertical([header,stateRow,firstLine,diagramLabel,visual,layoutHint,settingsHeading,form,toolsRow,lastLine,footer],spacing:10)
+        let elements=vertical([header,stateRow,firstLine,diagramLabel,visual,layoutHint,shareRow,settingsHeading,form,toolsRow,lastLine,footer],spacing:10)
         elements.setCustomSpacing(18,after:header)
         elements.setCustomSpacing(16,after:stateRow)
-        elements.setCustomSpacing(17,after:layoutHint)
+        elements.setCustomSpacing(9,after:layoutHint)
         elements.setCustomSpacing(14,after:toolsRow)
         elements.translatesAutoresizingMaskIntoConstraints=false
         guard let view=window.contentView else{return}
@@ -389,7 +577,7 @@ final class App: NSObject, NSApplicationDelegate {
             elements.topAnchor.constraint(equalTo:view.topAnchor,constant:21),
             elements.bottomAnchor.constraint(lessThanOrEqualTo:view.bottomAnchor,constant:-16)
         ])
-        for row in [header,stateRow,firstLine,visual,layoutHint,settingsHeading,form,toolsRow,lastLine,footer] {
+        for row in [header,stateRow,firstLine,diagramLabel,visual,layoutHint,shareRow,settingsHeading,form,toolsRow,lastLine,footer] {
             row.widthAnchor.constraint(equalTo:elements.widthAnchor).isActive=true
         }
         setRunning(false)
@@ -397,7 +585,10 @@ final class App: NSObject, NSApplicationDelegate {
         do {
             if let preferences {
                 saved=try preferences.load()
+                restoreSharing(saved.sharing ?? .standard)
+                show(.idle,"先在 Windows 启用共享，再从这里连接。")
                 host.stringValue=saved.host; bind.stringValue=saved.local
+                automaticLocal=saved.automaticLocal ?? true
                 if let path=saved.pairingPath {
                     pairing=URL(fileURLWithPath:path,isDirectory:true)
                     pairingLabel.stringValue="目录："+pairing.lastPathComponent
@@ -407,24 +598,72 @@ final class App: NSObject, NSApplicationDelegate {
             preferencesReadable=false
             show(.error,"无法读取本机保存的连接设置。原文件未改动。")
         }
+        if preferencesReadable && !previewOnly {identify(true)}
     }
 
     func applicationDidFinishLaunching(_ n:Notification) {
         let menu=NSMenu()
         let appItem=NSMenuItem(); let appMenu=NSMenu()
-        let setupItem=NSMenuItem(title:"设置引导…",action:#selector(showSetupGuide),keyEquivalent:"")
+        let setupItem=NSMenuItem(title:"设置引导…",action:#selector(showSetupGuide),keyEquivalent:",")
         setupItem.target=self;appMenu.addItem(setupItem);appMenu.addItem(.separator())
         appMenu.addItem(withTitle:"退出 dedge",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
-        appItem.submenu=appMenu; menu.addItem(appItem);NSApp.mainMenu=menu
-        makeWindow();window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+        appItem.submenu=appMenu;menu.addItem(appItem)
+        let edit=NSMenu(title:"编辑")
+        for (name,action,key) in [("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
+            edit.addItem(withTitle:name,action:Selector(action),keyEquivalent:key)
+        }
+        let editRoot=NSMenuItem();editRoot.submenu=edit;menu.addItem(editRoot)
+        let sharing=NSMenu(title:"共享")
+        for (i,name) in ["双屏 · Windows 键鼠","双屏 · Mac 键鼠","单屏 · Windows 键鼠","同步剪贴板",
+                         "拖文件","切换声音方向","重新识别本机地址","选择配对目录…","权限说明…","断开连接"].enumerated() {
+            let key=["1","2","3","4","5","6","r","o","i","."][i]
+            let item=NSMenuItem(title:name,action:#selector(settingCommand(_:)),keyEquivalent:key)
+            item.tag=i;item.target=self
+            sharing.addItem(item)
+        }
+        let sharingRoot=NSMenuItem();sharingRoot.submenu=sharing;menu.addItem(sharingRoot)
+        NSApp.mainMenu=menu
+        makeWindow()
+        if !previewOnly {
+            // System notifications only. A network change never starts a session or writes settings.
+            pathChanges.pathUpdateHandler={ [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,self.preferencesReadable else {return}
+                    self.identify(true)
+                }
+            }
+            pathChanges.start(queue:.main)
+            let workspace=NSWorkspace.shared.notificationCenter
+            for name in [NSWorkspace.willSleepNotification,NSWorkspace.screensDidSleepNotification,NSWorkspace.sessionDidResignActiveNotification] {
+                workspace.addObserver(self,selector:#selector(suspendSession),name:name,object:nil)
+            }
+            DistributedNotificationCenter.default().addObserver(self,selector:#selector(suspendSession),
+                name:Notification.Name("com.apple.screenIsLocked"),object:nil)
+        }
+        window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
         if !previewOnly,preferencesReadable,saved.host.isEmpty,saved.onboardingDismissed != true {
             DispatchQueue.main.async { [weak self] in self?.showSetupGuide() }
         }
     }
+    @objc private func settingCommand(_ item:NSMenuItem) {
+        if item.tag==9 {if child != nil {disconnect()};return}
+        guard child==nil,retiring==nil,window.attachedSheet==nil else {return}
+        switch item.tag {
+        case 0...2:modePicker.selectItem(at:item.tag)
+        case 3:clip.state=clip.state == .on ? .off:.on
+        case 4:guard !selection.single else {return};files.state=files.state == .on ? .off:.on
+        case 5:soundPicker.selectItem(at:(soundPicker.indexOfSelectedItem+1) % (selection.single ? 2:3))
+        case 6:detectLocal();return
+        case 7:selectPairing();return
+        case 8:requestAccess();return
+        default:return
+        }
+        sharingChanged()
+    }
     private func makeSetupGuide()->NSAlert {
         let guide=NSAlert()
         guide.messageText="第一次连接 dedge"
-        guide.informativeText="1. Windows：确认 Mac 在左侧还是右侧，填好两个办公网地址。\n\n2. Mac：打开「设备控制和数据访问」，只授权 dedge（旧版称「辅助功能」）。\n\n3. Windows 点「启用键鼠共享」，Mac 点「连接到 Windows」。试着推鼠标过边缘；按 F12 随时返回 Windows。"
+        guide.informativeText="1. 两端选择相同模式和键鼠来源。Windows 设置左右位置。本机地址自动识别，首次只填对端地址。多网卡时可手动选择。\n\n2. 在 Mac 的「设备控制和数据访问」授权 dedge。用 Mac 键鼠时还需允许输入监控。\n\n3. Windows 启用共享，Mac 连接。双屏推过边缘，单屏先在 Windows 校准显示器再用快捷键切换。F12 返回键鼠所在电脑。\n\n4. 如需文件、剪贴板或声音，先断开再在两端开启。系统声音选择相同方向。"
         guide.alertStyle = .informational
         guide.addButton(withTitle:"知道了")
         guide.addButton(withTitle:"暂不提示")
@@ -443,17 +682,26 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
     func applicationDidBecomeActive(_ notification:Notification) {
+        if window != nil && child==nil && !previewOnly && preferencesReadable {identify(true)}
         if permissionGuide?.isShown == true || stateTitle.stringValue==LinkState.permission.label {
             refreshPermission()
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {true}
-    func applicationWillTerminate(_ n:Notification) {finish("已断开。")}
+    @objc private func suspendSession(_ notification:Notification) {
+        if child != nil {finish("系统已暂停会话，恢复后请重新连接。")}
+    }
+    func applicationWillTerminate(_ n:Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
+        finish("已断开。")
+    }
 
     func setRunning(_ running:Bool) {
-        start.isEnabled = !running; start.isHidden=running
+        updateControls(running || retiring != nil)
+        start.isEnabled = !running && retiring==nil; start.isHidden=running
         stop.isEnabled=running; stop.isHidden = !running
-        host.isEnabled = !running;bind.isEnabled = !running
+        host.isEnabled = !running;bind.isEnabled = !running;detect.isEnabled = !running
         pairingButton.isEnabled = !running;access.isEnabled = !running
     }
     @objc func requestAccess() {
@@ -502,11 +750,20 @@ final class App: NSObject, NSApplicationDelegate {
             show(.permission,"离线预览不会请求权限。正式连接前，在系统设置中为 dedge 开启「设备控制和数据访问」。")
             return
         }
-        let granted=CGPreflightPostEventAccess()
-        permissionState.stringValue=granted ? "已授权，可返回并连接" : "未授权，暂不能接收键鼠"
-        permissionNote.stringValue=granted
-            ? "只需要给这个 App 授权。若系统仍报权限错误，可手动刷新，然后按系统提示处理。"
-            : "打开系统设置，找到并打开 dedge。列表里没有时点「+」，按 Command + Shift + G 粘贴下方路径。授权后回到 dedge 核验。"
+        let control=CGPreflightPostEventAccess()
+        let listening = !selection.reverse || CGPreflightListenEventAccess()
+        let granted=control && listening
+        let sound = selection.sound != "mac" || CGPreflightScreenCaptureAccess()
+        permissionState.stringValue=granted ? "键鼠权限已就绪" : "尚需授权"
+        if !control {
+            permissionNote.stringValue="打开「设备控制和数据访问」，仅为 dedge 开启。若列表中没有，点「+」再按 Command + Shift + G 粘贴下方路径。"
+        } else if !listening {
+            permissionNote.stringValue="Mac 键鼠作为来源时，还需在「隐私与安全性」的「输入监控」中允许 dedge。"
+        } else if !sound {
+            permissionNote.stringValue="共享 Mac 声音还需授权「屏幕与系统音频录制」。不开启也可以使用键鼠。不会录制麦克风。"
+        } else {
+            permissionNote.stringValue="只需要给当前使用的 dedge 授权。若仍有错误，可手动刷新状态。"
+        }
         if child==nil && (permissionGuide?.isShown == true || stateTitle.stringValue==LinkState.permission.label) {
             if granted {show(.idle,"设备控制已授权，现在可以连接。")}
             else {show(.permission,"授权后回到 dedge 自动复查；也可点「刷新授权状态」。")}
@@ -515,17 +772,24 @@ final class App: NSObject, NSApplicationDelegate {
 
     @objc func openPermissionSettings() {
         guard !previewOnly else {return}
-        guard let modern=URL(string:"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"),
-              let legacy=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else {return}
-        let urls=[legacy,modern]  // Legacy-form subpane URL verified on the target Mac.
+        let pane:String
+        if !CGPreflightPostEventAccess() {pane="Privacy_Accessibility"}
+        else if selection.reverse && !CGPreflightListenEventAccess() {pane="Privacy_ListenEvent"}
+        else if selection.sound=="mac" && !CGPreflightScreenCaptureAccess() {pane="Privacy_ScreenCapture"}
+        else {pane="Privacy_Accessibility"}
+        let urls=["com.apple.preference.security","com.apple.settings.PrivacySecurity.extension"].compactMap {
+            URL(string:"x-apple.systempreferences:"+$0+"?"+pane)
+        }
         if !urls.contains(where:{NSWorkspace.shared.open($0)}) {
-            permissionNote.stringValue="请手动打开：系统设置 → 隐私与安全性 → 设备控制和数据访问（旧版称辅助功能）。"
+            permissionNote.stringValue="请手动打开系统设置的「隐私与安全性」，选择对应的权限项目。"
         }
     }
 
     @objc func promptForPermission() {
         guard !previewOnly else {return}
         if !CGPreflightPostEventAccess() {_=CGRequestPostEventAccess()}
+        else if selection.reverse && !CGPreflightListenEventAccess() {_=CGRequestListenEventAccess()}
+        else if selection.sound=="mac" && !CGPreflightScreenCaptureAccess() {openPermissionSettings()}
         refreshPermission()
     }
 
@@ -552,23 +816,27 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     @objc func connect() {
-        guard child==nil else{return}
+        guard child==nil,retiring==nil else{return}
+        if !previewOnly {identify(true)}
         let h=host.stringValue.trimmingCharacters(in:.whitespaces), b=bind.stringValue.trimmingCharacters(in:.whitespaces)
-        guard ConnectionSettings.isPrivate(h),ConnectionSettings.isPrivate(b),h != b else {show(.error,"请填写两台不同的办公网 IPv4 地址。");return}
+        guard ConnectionSettings.isPrivate(h) else {show(.error,"请填写对端 Windows 的局域网 IPv4 地址。");return}
+        guard !addresses.contains(where:{$0.ip==h}),h != b else {show(.error,"Windows IPv4 不能是本机地址。");return}
+        guard ConnectionSettings.isPrivate(b) else {show(.error,"请选择本机网卡，或手动输入 Mac 的局域网 IPv4 地址。");return}
         if previewOnly {show(.idle,"离线预览：地址格式有效，未读取配对材料和连接设备。");return}
-        var next=saved; next.host=h; next.local=b
-        do {try preferences?.save(next);saved=next}
-        catch {show(.error,"无法保存连接设置。请检查本机文件权限后再连接。");return}
+        guard preferencesReadable else {show(.error,"请先检查本机连接设置。原文件未改动。");return}
         let keys=["mac.crt","mac.key","win.crt"].map{pairing.appendingPathComponent($0).path}
         guard keys.allSatisfy({FileManager.default.isReadableFile(atPath:$0)}) else {show(.error,"未找到完整配对材料，请选择包含 Mac 配对证书的目录。"); return}
         guard CGPreflightPostEventAccess() else {show(.permission,"在系统设置中授权 dedge 的「设备控制和数据访问」，再点连接。");return}
-        let exe="/opt/homebrew/bin/python3"
-        guard FileManager.default.isExecutableFile(atPath:exe),let helper=Bundle.main.url(forResource:"mac_transport",withExtension:"py") else {
-            show(.error,"找不到本机加密连接组件；先检查应用安装。");return
+        guard !selection.reverse || CGPreflightListenEventAccess() else {
+            show(.permission,"以 Mac 为键鼠来源还需要「输入监控」。请在系统设置中允许后再连接。")
+            return
+        }
+        guard let interpreter=FeatureEndpoint.interpreter,let helper=Bundle.main.url(forResource:"mac_transport",withExtension:"py") else {
+            show(.error,"请检查应用组件和本机 Python 3 环境。");return
         }
         let proc=Process(), tx=Pipe(), rx=Pipe()
-        proc.executableURL=URL(fileURLWithPath:exe)
-        proc.arguments=["-I","-B","-u",helper.path,h,b]+keys
+        proc.executableURL=interpreter
+        proc.arguments=["-I","-S","-B","-u",helper.path,h,b]+keys+[selection.argument]
         proc.standardInput=tx;proc.standardOutput=rx;proc.standardError=FileHandle.nullDevice
         let id=UUID();session=id;buffer.removeAll();authenticated=false
         let fd=rx.fileHandleForReading
@@ -576,22 +844,27 @@ final class App: NSObject, NSApplicationDelegate {
             let data=handle.availableData
             DispatchQueue.main.async {[weak self] in self?.read(data,id:id)}
         }
-        proc.terminationHandler={[weak self] _ in
+        proc.terminationHandler={[weak self] done in
             DispatchQueue.main.async {[weak self] in
-                guard let self,self.session==id else {return}
-                self.finish("请检查是否在同一办公网、Windows 是否启用共享，以及配对材料是否匹配。",state:.error)
+                guard let self else {return}
+                if self.retiring===done {self.retiring=nil;self.setRunning(false);return}
+                guard self.session==id else {return}
+                self.finish("请检查是否在同一局域网、Windows 是否启用共享，以及配对材料是否匹配。",state:.error)
             }
         }
         do {
+            pendingAddresses=(h,b,automaticLocal)
             child=proc;inbound=fd;control=tx.fileHandleForWriting
+            try ControlPipe.prepare(tx.fileHandleForWriting)
             try proc.run()
             setRunning(true)
             lastPipe=ProcessInfo.processInfo.systemUptime
             watchdog=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true) {[weak self] _ in
-                guard let self,self.session==id else{return}
-                // The helper owns the TLS heartbeat. It exits and closes the pipe when the peer disappears.
-                if !self.authenticated && ProcessInfo.processInfo.systemUptime-self.lastPipe>4 {
-                    self.finish("验证超时。请确认 Windows 已启用共享，再重试。",state:.error)
+                DispatchQueue.main.async {
+                    guard let self,self.session==id else{return}
+                    if !self.authenticated && ProcessInfo.processInfo.systemUptime-self.lastPipe>4 {
+                        self.finish("验证超时。请确认 Windows 已启用共享，再重试。",state:.error)
+                    }
                 }
             }
             show(.verifying,"正在验证配对证书。验证通过前不会接收键鼠。")
@@ -599,13 +872,36 @@ final class App: NSObject, NSApplicationDelegate {
             finish("无法启动加密连接组件，请检查应用安装。",state:.error)
         }
     }
+    private func armSource(_ side:ScreenSide,id:UUID)->Bool {
+        guard !previewOnly else {return true}
+        source.emit={[weak self] event in
+            guard let self,self.session==id else {return}
+            guard var data=try? JSONSerialization.data(withJSONObject:event) else {return}
+            data.append(10)
+            if !ControlPipe.send(data,to:self.control) {
+                DispatchQueue.main.async {[weak self] in
+                    guard let self,self.session==id else {return}
+                    self.finish("转发暂停，已收回 Mac 键鼠。",state:.error)
+                }
+            }
+        }
+        source.status={[weak self] message in
+            guard let self,self.session==id else {return}
+            self.status.stringValue=message
+        }
+        source.unsafe={[weak self] message in
+            guard let self,self.session==id else {return}
+            self.finish(message,state:.error)
+        }
+        return source.arm(side == .left ? "right" : "left")
+    }
     func read(_ data:Data,id:UUID) {
         guard session==id,child != nil else {return}
         if data.isEmpty {
             if authenticated {
-                finish("连接已断开，Mac 端按键已释放。确认办公网后可重新连接。")
+                finish("连接已断开，Mac 端按键已释放。确认局域网后可重新连接。")
             } else {
-                finish("尚未完成配对验证。请检查办公网、Windows 共享和配对材料后重试。",state:.error)
+                finish("尚未完成配对验证。请检查局域网、Windows 共享和配对材料后重试。",state:.error)
             }
             return
         }
@@ -614,9 +910,48 @@ final class App: NSObject, NSApplicationDelegate {
             let line=buffer[..<nl];buffer.removeSubrange(...nl)
             guard !line.isEmpty,line.count<=512,let obj=try? JSONSerialization.jsonObject(with:Data(line)),
                   let e=obj as? [Any],let op=e.first as? String else {finish("本机输入流异常，已断开。");return}
-            if op=="status",e.count==3,e[1] as? String=="connected",!authenticated,
+            if op=="decline",e.count==2,!authenticated {
+                let reason:String
+                switch e[1] as? String {
+                case "busy":reason="已有会话，请先断开。"
+                case "certificate":reason="证书验证失败。请核对 Windows 地址和配对证书，原设置未改动。"
+                default:reason="请在两端选择相同的模式、键鼠来源和版本。"
+                }
+                finish(reason,state:.error)
+                return
+            } else if op=="status",!authenticated,let (plan,token)=selection.negotiated(e),
                let raw=e[2] as? String, let side=ScreenSide(rawValue:raw) {
-                input.side=side;authenticated=true;show(.paired,"配对已验证。网络质量 · 采样中",side:side)
+                // Save a new destination only after the peer and the selected mode are verified.
+                if let pending=pendingAddresses {
+                    var next=saved
+                    next.host=pending.host;next.local=pending.local
+                    next.automaticLocal=pending.automatic;next.sharing=selection
+                    do {
+                        try preferences?.save(next)
+                        saved=next
+                        pendingAddresses=nil
+                    } catch {
+                        finish("无法保存连接设置。请检查本机文件权限后再连接。",state:.error)
+                        return
+                    }
+                } else if !previewOnly {
+                    finish("本次连接信息已过期，请重新连接。",state:.error)
+                    return
+                }
+                input=InputSink(singleScreen:plan.single)
+                input.side=side
+                guard !plan.reverse || armSource(side,id:id) else {
+                    finish("无法启用 Mac 键鼠，请检查输入监控和设备控制权限。",state:.permission)
+                    return
+                }
+                negotiated=plan;authenticated=true
+                let features=[plan.clipboard ? "剪贴板":nil,plan.files ? "文件":nil,plan.sound != "off" ? "声音":nil].compactMap{$0}
+                featureNote.stringValue=features.isEmpty ? "本次仅共享键鼠" : "本次共享 · "+features.joined(separator:"、")
+                beginFeatures(plan,token,id:id)
+                show(.paired,plan==selection ? "配对已验证。网络质量 · 采样中" : "已连接。部分共享功能未在两端同时开启。",side:side)
+            } else if authenticated,negotiated?.reverse==true,op=="return",e.count==2,
+                      let height=e[1] as? Int,(0...10000).contains(height) {
+                source.leave(notify:true,height:height)
             } else if authenticated, op=="quality", e.count==2,
                       let detail=e[1] as? String, detail.hasPrefix("网络质量 · "), detail.count<=80 {
                 // Local helper metadata only. Do not forward it to InputSink or announce every sample.
@@ -625,10 +960,11 @@ final class App: NSObject, NSApplicationDelegate {
             } else if authenticated, op=="heartbeat-timeout", e.count==1 {
                 finish("心跳超时，Mac 端按键已释放。请检查网络并重新连接。")
                 return
-            } else if authenticated {
-                if let point=input.apply(e) {
-                    do {try control?.write(contentsOf:Data("back \(point)\n".utf8))}
-                    catch {finish("无法切回 Windows，已断开。");return}
+            } else if authenticated,negotiated?.reverse==false,["enter","leave","move","button","key","wheel"].contains(op) {
+                guard !previewOnly else {finish("预览不接收实际输入。");return}
+                if negotiated?.single==true && (op=="enter" || op=="leave") {audioFocus(op=="enter",id:id)}
+                if let point=input.apply(e),!ControlPipe.send(Data("back \(point)\n".utf8),to:control) {
+                    finish("无法切回 Windows，已断开。");return
                 }
             } else {finish("对端还未验证，已断开。");return}
         }
@@ -636,22 +972,43 @@ final class App: NSObject, NSApplicationDelegate {
     }
     @objc func disconnect() {finish("已断开连接；可随时重新连接。")}
     private func finish(_ message:String,state:LinkState = .paused) {
-        session=UUID();watchdog?.invalidate();watchdog=nil
+        session=UUID();pendingAddresses=nil;watchdog?.invalidate();watchdog=nil
+        source.fileMotion=nil;source.fileUp=nil;source.fileCancel=nil
+        dragFiles?.stop();dragFiles=nil
+        source.stop(notify:false)
+        source.emit=nil;source.unsafe=nil;source.status=nil
+        audio?.stop();audio=nil
+        clipboard?.stop();clipboard=nil;endpoint=nil
+        negotiated=nil
         inbound?.readabilityHandler=nil;inbound=nil
         try? control?.close();control=nil
-        if let child,child.isRunning {child.terminate()}
+        if let child,child.isRunning {retiring=child;child.terminate()}
         child=nil;authenticated=false;input.release();buffer.removeAll()
         setRunning(false);show(state,message)
     }
     func capture(_ path:String, state:String, dark:Bool, compact:Bool) throws {
         NSApp.appearance=NSAppearance(named:dark ? .darkAqua : .aqua)
         makeWindow()
-        if compact {window.setContentSize(NSSize(width:552,height:536))}
+        if compact {window.setContentSize(NSSize(width:568,height:602))}
         if ["left","right","connecting","quality"].contains(state) {
             host.stringValue="192.168.50.10";bind.stringValue="192.168.50.20"
         }
         switch state {
-        case "quality": setRunning(true);show(.paired,"样例 · 网络质量 · 稳定 · 心跳间隔中位数 301 ms · 抖动 2 ms",side:.left)
+        case "away":
+            host.stringValue="192.168.50.10"
+            addresses=[LocalIPv4(ip:"192.168.1.20",prefix:24)]
+            detectLocal()
+        case "automatic":
+            addresses=[LocalIPv4(ip:"192.168.50.20",prefix:24)]
+            detectLocal()
+            show(.idle,"示例 · 已自动填写本机地址。首次只需填写对端 Windows 地址。")
+        case "single":
+            restoreSharing(SharingPlan(selection:2,clipboard:true,soundIndex:1))
+            show(.idle,"示例 · 在 Windows 校准显示器并设置快捷键。")
+        case "reverse":
+            restoreSharing(SharingPlan(selection:1,clipboard:true))
+            show(.idle,"示例 · 使用 Mac 的键鼠控制 Windows。")
+        case "quality": setRunning(true);show(.paired,"网络质量 · 稳定 · 往返中位数 6 ms · P95 11 ms · 抖动 2 ms",side:.left)
         case "left": setRunning(true);show(.paired,"样例：配对已验证，可以跨屏使用键鼠。",side:.left)
         case "right": setRunning(true);show(.paired,"样例：配对已验证，可以跨屏使用键鼠。",side:.right)
         case "connecting": setRunning(true);show(.verifying,"正在验证配对证书。验证通过前不会接收键鼠。")
@@ -692,6 +1049,44 @@ final class App: NSObject, NSApplicationDelegate {
             precondition(unchanged==Data("not a settings file".utf8))
         } catch {preconditionFailure("Preferences fixture failed: "+String(describing:error))}
         makeWindow()
+        addresses=[LocalIPv4(ip:"192.168.50.20",prefix:24),LocalIPv4(ip:"127.0.0.1",prefix:8)]
+        addresses=LocalIPv4.candidates(addresses)
+        detectLocal()
+        precondition(bind.stringValue=="192.168.50.20" && bind.numberOfItems==1)
+        let oldPreferences=saved
+        let oldPairing=pairing
+        host.stringValue="192.168.50.10"
+        addresses=[LocalIPv4(ip:"192.168.1.20",prefix:24)]
+        identify(true)
+        precondition(status.stringValue.contains("不在同一网段") && bind.stringValue=="192.168.1.20")
+        precondition(host.stringValue=="192.168.50.10" && saved.local==oldPreferences.local &&
+                     saved.host==oldPreferences.host && pairing==oldPairing && child==nil)
+        addresses=[];identify(true)
+        precondition(bind.stringValue.isEmpty && status.stringValue.contains("未识别"))
+        addresses=[LocalIPv4(ip:"192.168.50.20",prefix:24)]
+        identify(true)
+        precondition(bind.stringValue=="192.168.50.20" && lastAddressHint==nil)
+        host.stringValue=""
+        addresses.append(LocalIPv4(ip:"10.8.5.20",prefix:24))
+        identify(true)
+        precondition(bind.stringValue.isEmpty && bind.numberOfItems==2)
+        host.stringValue="10.8.5.19";identify(false)
+        precondition(bind.stringValue=="10.8.5.20")
+        bind.stringValue="192.168.50.20";controlTextDidChange(Notification(name:NSControl.textDidChangeNotification,object:bind))
+        identify(true);precondition(bind.stringValue=="192.168.50.20")
+        detectLocal();precondition(bind.stringValue=="10.8.5.20")
+        addresses.append(LocalIPv4(ip:"10.8.5.21",prefix:24))
+        identify(true);precondition(bind.stringValue.isEmpty)
+        addresses=[];host.stringValue=""
+        let command=NSMenuItem()
+        command.tag=2;settingCommand(command)
+        command.tag=4;settingCommand(command)
+        precondition(selection.single && !selection.files)
+        command.tag=0;settingCommand(command)
+        command.tag=3;settingCommand(command)
+        precondition(selection.clipboard)
+        settingCommand(command)
+        precondition(selection == .standard)
         let guide=makeSetupGuide()
         precondition(guide.buttons.count==2 && guide.informativeText.contains("F12") && guide.informativeText.contains("设备控制和数据访问"))
         precondition(start.isEnabled && !stop.isEnabled && child==nil)
@@ -743,23 +1138,52 @@ final class App: NSObject, NSApplicationDelegate {
             fixed.release()
         }
         // Test the actual app-side layout exchange parser with a local mock status frame only.
+        let retained=saved
+        let failed=UUID();session=failed;child=Process()
+        pendingAddresses=("192.168.1.10","192.168.1.20",true)
+        read(Data("[\"decline\",\"certificate\"]\n".utf8),id:failed)
+        precondition(pendingAddresses==nil && saved==retained && status.stringValue.contains("证书验证失败"))
         let id=UUID();session=id;child=Process();authenticated=false
-        read(Data("[\"status\",\"connected\",\"left\"]\n".utf8),id:id)
+        pendingAddresses=("192.168.50.10","192.168.50.20",true)
+        read(Data("[\"status\",\"connected\",\"left\",\"windows\",\"dual\",false,\"off\",false,\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]\n".utf8),id:id)
+        precondition(pendingAddresses==nil && saved.host=="192.168.50.10" && saved.local=="192.168.50.20")
         precondition(authenticated && input.side == .left && layoutHint.stringValue.contains("Mac 右缘") && leftName.stringValue=="Mac" && stateTitle.stringValue=="已连接")
         child=Process();authenticated=false
-        read(Data("[\"status\",\"connected\",\"right\"]\n".utf8),id:id)
+        read(Data("[\"status\",\"connected\",\"right\",\"windows\",\"dual\",false,\"off\",false,\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]\n".utf8),id:id)
         precondition(authenticated && input.side == .right && layoutHint.stringValue.contains("Mac 左缘") && rightName.stringValue=="Mac" && stateTitle.stringValue=="已连接")
-        read(Data("[\"quality\",\"网络质量 · 稳定 · 心跳间隔中位数 301 ms · 抖动 2 ms\"]\n".utf8),id:id)
+        read(Data("[\"quality\",\"网络质量 · 稳定 · 往返中位数 7 ms · P95 8 ms · 抖动 2 ms\"]\n".utf8),id:id)
         precondition(status.stringValue.contains("抖动") && input.side == .right && authenticated)
         read(Data("[\"heartbeat-timeout\"]\n".utf8),id:id)
         precondition(!authenticated && status.stringValue.contains("心跳超时"))
+        modePicker.selectItem(at:1);sharingChanged()
+        precondition(escape.stringValue.contains("Mac") && selection.reverse)
+        let reverse=UUID();session=reverse;child=Process()
+        read(Data("[\"status\",\"connected\",\"left\",\"mac\",\"dual\",false,\"off\",false,\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]\n".utf8),id:reverse)
+        precondition(authenticated && negotiated?.reverse==true && source.tap==nil && layoutHint.stringValue.hasPrefix("从 Mac 右缘"))
+        disconnect()
+        clip.state = .on;files.state = .on;soundPicker.selectItem(at:2)
+        modePicker.selectItem(at:2);sharingChanged()
+        precondition(selection.single && !selection.files && selection.sound=="off" && !files.isEnabled && selection.clipboard)
+        precondition(layoutHint.stringValue.contains("不能越界"))
+        let bad=UUID();session=bad;child=Process()
+        read(Data("[\"status\",\"connected\",\"left\",\"windows\",\"single\",true,\"mac\",false,\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]\n".utf8),id:bad)
+        precondition(!authenticated && child==nil)
+        restoreSharing(.standard)
+        let stale=UUID();session=stale;child=Process();authenticated=false
+        suspendSession(Notification(name:NSWorkspace.willSleepNotification))
+        precondition(child==nil && !authenticated && status.stringValue.contains("暂停会话"))
         let eof=UUID();session=eof;child=Process();authenticated=false
+        read(Data("[\"decline\",\"busy\"]\n".utf8),id:stale)
+        precondition(child != nil && session==eof)
         read(Data(),id:eof)
         precondition(child==nil && stateTitle.stringValue=="连接未完成" && status.stringValue.contains("共享"))
         finish("已断开。")
         print("AppKit GUI: offline controls, negotiated sides and mirrored return geometry OK. No network/input.")
     }
 }
+@main enum DedgeEntry {
+@MainActor static func main() {
+signal(SIGPIPE,SIG_IGN)
 let app=NSApplication.shared
 app.setActivationPolicy(.regular)
 let args=CommandLine.arguments
@@ -770,3 +1194,6 @@ else if args.count>=4 && args[1]=="--ui-render" {
     do {try delegate.capture(args[2],state:args[3],dark:args.contains("--dark"),compact:args.contains("--compact"))}
     catch {fputs("Offline UI capture failed: \(error)\n",stderr); exit(2)}
 } else {app.run()}
+
+}
+}

@@ -5,7 +5,9 @@
 - **双屏穿越**。键鼠默认接在 Windows，Mac 默认在左侧。可以调换摆放方向。
 - **单屏切换**。两台电脑接到同一台显示器。用组合键切换信号和键鼠焦点，光标碰到边缘时留在当前画面。
 
-**开发预览** · 主程序当前方向为 Windows → Mac。单屏切换、双向剪贴板、跨屏拖文件和电脑声音共享仍在隔离验证中。仓库未提供可直接部署的成品。请先用下面的离线预览了解交互。
+**0.4 开发候选** · 两端图形界面已接入双向键鼠、剪贴板、文件、系统声音和单屏切换。当前通过的是隔离自检、交叉编译和本机回环。尚未完成 Windows 与 Mac 的实体双机验收，未部署。
+
+首次连接时，本机地址自动识别，先填对端地址。多网卡时可手动选择。换网不会自动连接，原配对设置保留。[查看 Mac 换网示例](verification/native-network-change.png)
 
 ## 试用交互
 
@@ -23,16 +25,15 @@
 
 [连接与配对界面示意](preview/index.html) 另行展示默认布局、验证、连接和断开状态。
 
-## 代码与验证范围
+## 使用范围
 
-| 模块 | 已有实现或测试 | 尚待验证 |
-| --- | --- | --- |
-| 键鼠 | Windows 原生输入处理、Mac AppKit 接收、双向证书验证、边缘防抖、断开释放与本机偏好 | 新版双机实体键鼠、反向主界面集成、输入法与缩放 |
-| 网络质量 | 使用现有心跳。Windows 显示往返时间，Mac 显示到达间隔。各自显示抖动和超时 | 现场延迟与分级校准，指标不能推断真实丢包率 |
-| 单屏 | 软件切换状态、焦点互斥、组合键匹配、无越界与超时回收测试 | 显示器识别、双向 DDC/CI、原生快捷键和设备联动 |
-| 图片与文字 | Windows 位图转换、Mac 独立粘贴板、加密回环、关闭及防回传测试 | 系统剪贴板集成、真实截图与目标应用粘贴 |
-| 文件 | AppKit 拖动元数据、按落点分块写入、完整性校验、进度、取消和同名保护测试 | Finder 与资源管理器之间持续持按的原生拖动交接、真实进度窗口协同 |
-| 声音 | 合成立体声双向分次回环、单向协商、限长缓冲与欠载静音 | 系统音频采集、播放设备、时钟漂移、蓝牙延迟与断连恢复 |
+- **键鼠与网络**　Windows 负责接收配对连接。键鼠可接 Windows 或 Mac。两端选择相同的模式和来源，切换前先断开。连接后显示双方各自测得的往返中位数、P95 和抖动。
+- **单屏**　只有组合键能切换。Windows 应先确认显示器 DDC/CI 能够来回切换。默认接线示例为 DP 1 和 HDMI 2。F12 先收回键鼠。鼠标和文件都不能越界。
+- **剪贴板**　两端开启后同步新复制的文字和单张图片。跳过文件引用和常见私密标记。未标记的敏感文字仍可能同步，处理前可关闭共享。
+- **声音**　系统声音单向共享，不开启麦克风。单屏模式下双方选择 Mac → Windows，Mac 获得控制后才把声音传给 Windows 的默认播放设备。
+- **拖文件**　从键鼠来源屏拖到接收端的本地桌面或文件夹。松手且系统明确给出落点后再读文件。接收端保留光圈与进度，整批成功才破裂。目标不明时取消，重名跳过，不自动打开。[查看原生进度示例](verification/native-file-copy.png)
+
+三项内容共享均默认关闭，启用时需两端同意。协议 4 的图形界面与旧版协议 3 不能混用。支持范围、测量数据和仍需实机验证的项目见 [验证记录](VERIFICATION.md)。
 
 ## 离线自检
 
@@ -42,17 +43,22 @@
 python3 -B verification/run_offline.py
 ```
 
-完整本地验证还需要 macOS、Xcode、Node.js、本机 Playwright 和 Chrome。可用 `LOCAL_PLAYWRIGHT_MODULE` 与 `LOCAL_CHROME` 指定现有安装路径。
+完整本地验证还需要 macOS、Xcode、Node.js、本机 Playwright、Chrome 和 MinGW-w64。没有交叉编译器时可单独运行其他检查。可用 `LOCAL_PLAYWRIGHT_MODULE` 与 `LOCAL_CHROME` 指定现有安装路径。
 
 ```sh
-python3 -B verification/run_offline.py --mac --web --large
+python3 -B verification/run_offline.py --mac --web --large --windows-cross
 ```
 
 测试仅绑定本机回环地址，使用临时证书、生成的数据和项目内临时目录。`--mac` 构建离线预览，使用全新的专用粘贴板。`--large` 生成约 130 MiB 的临时样本。网页展示的 2.4 GB 是交互示例。
 
+- Mac 的离线组件验证包使用独立应用标识和预览限制。它会核对内置脚本、许可证与签名完整性，并在隔离 Python 进程内验证反向会话。正式版仍使用本机 Python 3，优先检查 Homebrew 和 Python.org 的标准安装位置。
+- `--windows-cross` 只编译两个 Windows x64 原生助手。完整 Windows 包需在 Windows x64 上使用本地 Python 3.11 以上版本、Tk、PyInstaller 和 MinGW-w64 运行 `python -B source/build_windows.py`。脚本在新的隔离目录构建并执行离线自检，不安装或启用共享。
+
 更多说明见 [验证与兼容性](VERIFICATION.md)。请勿上传实际配对文件、密钥、连接偏好、个人剪贴板内容或工作文件。
 
 ## 参考
+
+dedge 的键鼠和连接代码延续自 OfficeInputBridge。检查早期提交和项目依赖后，未发现引入 Deskflow 源码或把它作为运行依赖。
 
 单屏与音频设计参考了 [Deskflow DDC](https://github.com/Fantasy1316/deskflow-ddc)、[display-switch](https://github.com/haimgel/display-switch)、[ddcswitch](https://github.com/markdwags/ddcswitch) 和 [Soundhop](https://github.com/D3OXY/soundhop) 的公开说明。仓库没有捆绑这些项目的程序。连接预览中的 Animated Beam 改编自 Magic UI，保留了 [MIT 许可声明](preview/vendor/MagicUI-LICENSE.md)。
 

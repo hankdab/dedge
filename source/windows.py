@@ -7,16 +7,23 @@ import socket
 import threading
 import time
 from contextlib import suppress
+from pathlib import Path
 from link_quality import LinkQuality
+from session import Disagreement, Options
+from session_io import server_session
+from role_lease import hold_role, RoleBusy
+from windows_media import optional_streams,select_focus
+from windows_display import DDC, DisplaySession, SwitchWorker
+from single_screen import Focus
 from bridge import DEAD, HEARTBEAT, PORT, READY, SIDES, Edge, Queue, Reader, first_messages, office_ip, packet, tls_context, valid_event, verify_peer, win_return_x, relative_y, native_y, elapsed32, RAW_MAX_AGE_MS
 
 def serve(args, ctx, channel, state, stop, status):
     with socket.socket() as listener:
         try:
             listener.bind((args.bind, PORT))
-            listener.listen(2)
+            listener.listen(5)
         except OSError:
-            status("无法监听：请核对 Windows 办公网 IP，或检查端口是否已占用。")
+            status("无法监听：请核对 Windows 局域网 IP，或检查端口是否已占用。")
             return
         listener.settimeout(.25)
         status("已启用：等待已配对的 Mac。")
@@ -33,6 +40,12 @@ def serve(args, ctx, channel, state, stop, status):
                     raw.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                     with ctx.wrap_socket(raw,server_side=True) as sock:
                         verify_peer(sock,args.peer_cert)
+                        if hasattr(args,"options"):
+                            def media(session):
+                                return optional_streams(listener,ctx,args,state,stop,status,session)
+                            server_session(sock,args.options,args.side,channel,state,stop,status,
+                                           auxiliary=getattr(args,"auxiliary",media))
+                            continue
                         reader = Reader()
                         frames = first_messages(reader, sock)
                         if frames != [READY] or not valid_event(frames[0]):
@@ -68,6 +81,8 @@ def serve(args, ctx, channel, state, stop, status):
                                     elif e[0] == "back":
                                         state["back_y"] = e[1]
                                         state["back"] = True
+                except Disagreement as exc:
+                    if not stop.is_set():status("模式不符 · "+str(exc))
                 except (OSError, ValueError, EOFError, BufferError):
                     if not stop.is_set(): status("连接已结束或身份不符；等待已配对的 Mac。")
                 finally:
@@ -87,6 +102,30 @@ def main():
     run(args)
 
 def run(args, stop=None, status=None):
+    if getattr(args,"check_native",False):
+        return _run(args,stop,status)
+    import os
+    directory=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"OfficeInputBridge"
+    directory.mkdir(parents=True,exist_ok=True)
+    options=getattr(args,"options",Options())
+    with hold_role(directory,options.source):
+        if options.mode=="single" and not getattr(getattr(args,"monitor",None),"automatic",False):
+            raise ValueError("Calibrate the monitor before starting single-screen mode")
+        if options.source=="mac":
+            stop=stop or threading.Event()
+            status=status or print
+            args.bind=office_ip(args.bind);args.peer=office_ip(args.peer)
+            if args.bind==args.peer:
+                raise ValueError("Distinct private endpoints required")
+            ctx=tls_context(True,args.peer_cert,args.cert,args.key)
+            # Never install Windows capture hooks while receiving from Mac.
+            serve(args,ctx,Queue(),dict(locked=False,connected=False),stop,status)
+            status("已停止，Windows 不再接收键鼠。")
+            return
+        return _run(args,stop,status)
+
+
+def _run(args, stop=None, status=None):
     if status is None:
         status=lambda message:print(message,flush=True)
     if not args.check_native:
@@ -159,7 +198,8 @@ def run(args, stop=None, status=None):
     queue=Queue()
     if stop is None: stop=threading.Event()
     state={"connected":False,"back":False,"back_y":None,"locked":False}
-    edge=Edge(args.side)
+    single=getattr(args,"options",Options()).mode=="single"
+    edge=Edge(args.side,crossing=not single)
     def boundary_x():
         return left if args.side=="left" else right
     local_keys=set(); local_buttons=set(); consumed=set()
@@ -167,27 +207,50 @@ def run(args, stop=None, status=None):
     remote_stamp=0
     remote_y=(top+bottom)//2
     swallow_f12=False
+    display=None
+    display_worker=None
+    owner=None
+
+    def composing():
+        # Check only the presence of an IME composition, never request its contents.
+        imm=C.WinDLL("imm32",use_last_error=True)
+        foreground=sig(u,"GetForegroundWindow",W.HWND)()
+        context=sig(imm,"ImmGetContext",W.HANDLE,W.HWND)(foreground)
+        if not context:
+            return False
+        try:
+            length=sig(imm,"ImmGetCompositionStringW",W.LONG,W.HANDLE,W.DWORD,C.c_void_p,W.DWORD)(context,8,None,0)
+            return length>0
+        finally:
+            sig(imm,"ImmReleaseContext",W.BOOL,W.HWND,W.HANDLE)(foreground,context)
+
 
     def leave(notify,return_p=None):
         nonlocal remote
         if not remote:
             return
         remote=False
+        select_focus(state,"windows")
         if notify and state["connected"]:
             queue.push(["leave"])
         edge.returned()
         y=native_y(return_p,top,bottom) if return_p is not None else max(top,min(bottom,remote_y))
-        warp(win_return_x(args.side,right,left),y)
+        if not single:
+            warp(win_return_x(args.side,right,left),y)
 
     def enter(y,stamp):
         nonlocal remote,remote_y,remote_stamp
-        if remote or not state["connected"] or state["back"] or local_keys or local_buttons:
+        if single and (not display or display.core.phase!=Focus.MAC):
+            return False
+        if remote or not state["connected"] or state["back"] or local_keys or local_buttons or consumed:
             return
         remote_y=max(top,min(bottom,y))
         if queue.push(["enter",relative_y(remote_y,top,bottom)]):
             remote=True
+            select_focus(state,"mac")
             remote_stamp=stamp
             edge.returned()
+        return remote
 
     def pending_return():
         if not state["back"] and state["connected"]:
@@ -201,7 +264,7 @@ def run(args, stop=None, status=None):
         return True
 
     def can_enter():
-        return state["connected"] and not state["back"] and not state["locked"] and not local_keys and not local_buttons
+        return not single and state["connected"] and not state["back"] and not state["locked"] and not local_keys and not local_buttons
 
     @FUN
     def mouse(code,msg,ptr):
@@ -212,6 +275,10 @@ def run(args, stop=None, status=None):
                 return call(None,code,msg,ptr)
             pending_return()
             if msg==0x0200:
+                file_port=state.get("file_port")
+                if (not single and not remote and state["connected"] and file_port and file_port.held is not None
+                        and file_port.live(file_port.held) and 0 in local_buttons):
+                    return 1
                 if remote:
                     return 1
                 edge.observe(s.pos.x,boundary_x(),s.time,can_enter() and top<=s.pos.y<=bottom)
@@ -220,6 +287,8 @@ def run(args, stop=None, status=None):
             if msg in buttons:
                 bid,down=buttons[msg]
                 token=("button",bid)
+                if display and down:
+                    display.chord.cancel()
                 if not down and token in consumed and not remote:
                     consumed.discard(token);return 1
                 if remote:
@@ -249,12 +318,21 @@ def run(args, stop=None, status=None):
             if s.flags & 0x10:
                 return call(None,code,msg,ptr)
             down=not bool(s.flags & 0x80); vk=s.vk; extended=bool(s.flags & 1)
-            if vk==123 and (remote or swallow_f12):
+            if down and vk in (27,123):
+                file_port=state.get("file_port")
+                if file_port:file_port.abort()
+            if vk==123 and (remote or swallow_f12 or (display and display.core.phase!=Focus.WINDOWS)):
+                if down and not swallow_f12:
+                    if display:display.emergency()
+                    else:leave(True)
                 swallow_f12=down
-                if down:leave(True)
                 return 1
             pending_return()
             token=("key",vk,extended)
+            if display and display.chord.key(vk,down,
+                    blocked=bool(local_buttons or any(t[0]=="button" for t in consumed) or display.core.pending),
+                    composing=down and vk==display.chord.vk and bool(display.chord.held) and composing()):
+                return 1
             if not down and token in consumed and not remote:
                 consumed.discard(token);return 1
             if remote:
@@ -275,7 +353,10 @@ def run(args, stop=None, status=None):
         try:
             if msg==0x007E:  # WM_DISPLAYCHANGE: discard old geometry and intent
                 left,top,right,bottom=primary_bounds()
-                leave(True)
+                if display and display.core.phase==Focus.MAC:
+                    display.emergency()
+                else:
+                    leave(True)
                 edge.reset()
             if msg==0x02B1:
                 if wp in (2,4,6,7):
@@ -293,7 +374,11 @@ def run(args, stop=None, status=None):
                             if not (m.flags&1) and (m.dx or m.dy):
                                 stamp=msgtime() & 0xffffffff
                                 t=ticks() & 0xffffffff
-                                if remote:
+                                file_port=state.get("file_port")
+                                if (not single and not remote and 0 in local_buttons and file_port
+                                    and elapsed32(t,stamp)<=RAW_MAX_AGE_MS and file_port.relay_motion(m.dx,m.dy)):
+                                    edge.clear_contact()
+                                elif remote:
                                     # Queued local raw motion is not remote movement.
                                     if elapsed32(stamp,remote_stamp)<0x80000000 and elapsed32(t,stamp)<=RAW_MAX_AGE_MS:
                                         if not queue.push(["move",max(-16384,min(16384,m.dx)),max(-16384,min(16384,m.dy))]):leave(False)
@@ -330,6 +415,20 @@ def run(args, stop=None, status=None):
     try:
         msg=W.MSG()
         while thread.is_alive() and not stop.is_set():
+            current=state.get("session") if state["connected"] and not state["locked"] else None
+            if current is not owner:
+                if display:
+                    display.emergency(connected=False)
+                    display=None
+                leave(False)
+                local_keys.clear();local_buttons.clear();consumed.clear()
+                swallow_f12=False
+                owner=current
+                if single and current:
+                    if display_worker is None:
+                        display_worker=SwitchWorker(DDC(),args.monitor)
+                    display=DisplaySession(args.monitor,args.shortcut,display_worker,
+                        lambda:enter((top+bottom)//2,ticks()&0xffffffff),lambda:leave(True),status)
             if state["connected"] and not m and not state["locked"]:
                 m=hook(14,mouse,module,0);kbd=hook(13,key,module,0)
                 if not m or not kbd:
@@ -340,10 +439,16 @@ def run(args, stop=None, status=None):
                 local_keys.clear(); local_buttons.clear(); consumed.clear()
             while pump(C.byref(msg),None,0,0,1):
                 dispatch(C.byref(msg))
+            if display and state["connected"] and not state["locked"] and owner is state.get("session"):
+                display.tick(bool(local_keys or local_buttons or consumed or display.chord.held or swallow_f12))
+                if display.core.phase==Focus.MAC and not remote:
+                    display.emergency()
             time.sleep(.002)
     except KeyboardInterrupt:
         pass
     finally:
+        if display:
+            display.emergency(connected=False)
         leave(True);stop.set()
         for h in (m,kbd):
             if h:unhook(h)
@@ -351,7 +456,9 @@ def run(args, stop=None, status=None):
         sig(wts,"WTSUnRegisterSessionNotification",W.BOOL,W.HWND)(hwnd)
         sig(u,"DestroyWindow",W.BOOL,W.HWND)(hwnd)
         sig(u,"UnregisterClassW",W.BOOL,W.LPCWSTR,W.HINSTANCE)(cls.name,module)
-        thread.join(timeout=2*DEAD+.5)
+        thread.join()
+        if display_worker:
+            display_worker.close()
         status("已停止，键鼠留在 Windows。")
 
 if __name__=="__main__":

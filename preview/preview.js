@@ -4,6 +4,8 @@ const left = document.getElementById("windows");
 const right = document.getElementById("macos");
 const connector = mountAnimatedBeam(stage,left,right,document.getElementById("beam"),4);
 const side = document.getElementById("side");
+const source = document.getElementById("source");
+const rescue = document.getElementById("rescue");
 const button = document.getElementById("demo");
 const statusTitle = document.getElementById("status-title");
 const statusDetail = document.getElementById("status-detail");
@@ -22,12 +24,22 @@ function render(state) {
   statusDetail.textContent=states[state][1];
   button.textContent=states[state][2];
   button.disabled=state==="connecting";
+  const reverse=source.value==="mac";
+  const macEdge=side.value==="left" ? "右缘" : "左缘";
+  const winEdge=side.value==="left" ? "左缘" : "右缘";
+  side.disabled=source.disabled=state==="paired" || state==="connecting";
+  left.querySelector("span").textContent=reverse ? "接收键鼠" : "键鼠来源";
+  right.querySelector("span").textContent=reverse ? "键鼠来源" : "接收键鼠";
+  rescue.textContent=reverse ? "返回 Mac" : "返回 Windows";
   directions.textContent=state==="paired"
-    ? (side.value==="left" ? "从 Windows 左缘进入 Mac；从 Mac 右缘返回 Windows。" : "从 Windows 右缘进入 Mac；从 Mac 左缘返回 Windows。")
-    : "示意图。实际左右位置连接后读取 Windows 设置。";
+    ? (reverse ? '从 Mac '+macEdge+'进入 Windows，从 Windows '+winEdge+'返回 Mac。'
+               : '从 Windows '+winEdge+'进入 Mac，从 Mac '+macEdge+'返回 Windows。')
+    : "实际左右位置由 Windows 设置。请在两端选择同一键鼠来源。";
   requestAnimationFrame(connector.updatePath);
 }
-side.addEventListener("change",()=>render(stage.dataset.state));
+for (const control of [source,side]) {
+  control.addEventListener("change",()=>render(stage.dataset.state));
+}
 button.addEventListener("click",()=>{
   if(stage.dataset.state==="paired") render("paused");
   else if(stage.dataset.state!=="connecting") {
@@ -36,5 +48,6 @@ button.addEventListener("click",()=>{
   }
 });
 const params=new URLSearchParams(location.search);
-if(params.get("side")==="left") side.value="left";
+if(params.get("side")==="right") side.value="right";
+if(params.get("source")==="mac") source.value="mac";
 render(params.get("state")||"idle");

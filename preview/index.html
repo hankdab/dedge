@@ -26,7 +26,7 @@
   </section>
   <section aria-labelledby="layout-title" class="layout">
     <h2 id="layout-title">屏幕位置</h2>
-    <div class="stage" id="stage" data-state="idle">
+    <div class="stage" id="stage" data-state="idle" data-side="left">
       <svg id="beam" aria-hidden="true" width="100%" height="100%" class="beam">
         <path class="track" fill="none" />
         <path class="signal" fill="none" pathLength="100" />
@@ -44,16 +44,21 @@
   </section>
   <section class="controls" aria-label="预览交互">
     <div>
-      <label for="side">预览 Mac 的位置</label>
-      <select id="side"><option value="right">Windows 右侧</option><option value="left">Windows 左侧</option></select>
+      <label for="side">Mac 的位置</label>
+      <select id="side"><option value="left">Windows 左侧</option><option value="right">Windows 右侧</option></select>
+    </div>
+    <div>
+      <label for="source">键鼠接在哪台电脑</label>
+      <select id="source"><option value="windows">Windows</option><option value="mac">Mac</option></select>
     </div>
     <details>
-      <summary>设备控制和数据访问</summary>
-      <p>正式版首次连接前，只给 dedge 授权。此预览不打开系统设置。</p>
+      <summary>连接设置和设备权限</summary>
+      <p>本机地址自动识别。首次填写对端地址，换网后请核对两端地址。要切换键鼠来源，请先断开。</p>
+      <p>Mac 上的「设备控制和数据访问」只授予 dedge。使用 Mac 键鼠时还需检查「输入监控」。此预览不会打开系统设置。</p>
     </details>
   </section>
   <footer>
-    <div><p><kbd>F12</kbd> 返回 Windows</p><p class="hint">暂不支持拖文件</p></div>
+    <div><p><kbd>F12</kbd> <span id="rescue">返回 Windows</span></p><p class="hint"><a href="file-crossing.html">拖文件、剪贴板与单屏切换演示</a></p></div>
     <button id="demo" type="button">模拟连接</button>
   </footer>
 </main>

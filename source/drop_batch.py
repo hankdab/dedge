@@ -1,12 +1,12 @@
-"""Offline candidate for a native copy-only drop, one TLS stream per gesture.
+"""Copy only after a native drop. Never send a filesystem path to the peer.
 
-The source only exposes readers for previously selected, numbered files. No path
-crosses the data stream. The OS adapter must supply the exact native callback URLs.
-The filesystem writer here is for private test directories, not an Explorer sink.
+The caller must provide the user-selected files, receiving folder and current
+session authorization. Every gesture has a unique, single-use ticket.
 """
 from dataclasses import dataclass
 import hashlib
 import os
+import re
 from pathlib import Path
 import struct
 import tempfile
@@ -27,6 +27,7 @@ class Entry:
     def __post_init__(self):
         if (type(self.name) is not str or not self.name or self.name.endswith((" ", ".")) or
                 len(self.name.encode("utf-8")) > 255 or
+                re.fullmatch(r"(?i)(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])",self.name.split(".",1)[0].rstrip()) or
                 any(c in '/\\:*?"<>|' or ord(c)<32 for c in self.name) or
                 type(self.size) is not int or not 0 <= self.size <= 2**63-1):
             raise ValueError("Unsupported file metadata")
@@ -47,23 +48,25 @@ class Progress:
         return min(99, self.written * 100 // self.total) if self.total else 0
 
 
-class Cancelled(Exception):
+class Cancelled(RuntimeError):
     pass
 
 
 class Drop:
     """A single-use transfer ticket minted by the paired drag controller."""
-    def __init__(self, ticket, entries, *, handoff=False, physical_up=False, enabled=False):
+    def __init__(self, ticket, entries, *, handoff=False, physical_up=False, enabled=False, permitted=lambda:True):
         if (not isinstance(ticket, UUID) or not 0 < len(entries) <= 4096 or
-                not all(isinstance(item,Entry) for item in entries)):
+                not all(isinstance(item,Entry) for item in entries) or
+                sum(item.size for item in entries)>2**63-1):
             raise ValueError("Invalid file offer")
         self.ticket = ticket.bytes
         self.entries = tuple(entries)
         self.ready = all(v is True for v in (handoff,physical_up,enabled))
         self.started = False
+        self.permitted = permitted
 
     def _begin(self, channel, mode):
-        if not self.ready or self.started or not channel.active or channel.mode != mode:
+        if not self.ready or self.started or not channel.active or channel.mode != mode or not self.permitted():
             raise Cancelled()
         self.started = True
 
@@ -71,7 +74,7 @@ class Drop:
         self.ready = False
 
     def _check(self, channel):
-        if not self.ready or not channel.active:
+        if not self.ready or not channel.active or not self.permitted():
             raise Cancelled()
 
     def serve(self, channel, open_selected):
@@ -79,11 +82,11 @@ class Drop:
         previous = -1
         while True:
             ticket, index = REQUEST.unpack(channel._read(REQUEST.size))
-            self._check(channel)
             if ticket != self.ticket:
                 raise ValueError("Wrong gesture")
             if index == DONE:
                 return
+            self._check(channel)
             if index <= previous or index >= len(self.entries):
                 raise ValueError("Unknown or repeated item")
             previous = index
@@ -100,8 +103,9 @@ class Drop:
                     channel.stream.sendall(SIZE.pack(len(block))+block)
                 if reader.read(1):
                     raise ValueError("Source grew during transfer")
-                self._check(channel)
-                channel.stream.sendall(SIZE.pack(0)+digest.digest())
+            # A local reader may recheck the original file at close. Never commit before that.
+            self._check(channel)
+            channel.stream.sendall(SIZE.pack(0)+digest.digest())
 
     def receive(self, channel, native_urls, private_root, report):
         self._begin(channel, "file-sink")
@@ -136,9 +140,20 @@ class Drop:
                 continue
             seen.add(identity)
             tmp = None
+            temporary_id = None
+            def still_ours():
+                if tmp is None or temporary_id is None:
+                    return False
+                try:
+                    now=os.stat(tmp,follow_symlinks=False)
+                except FileNotFoundError:
+                    return False
+                return (now.st_dev,now.st_ino)==temporary_id
             try:
                 with tempfile.NamedTemporaryFile(dir=target.parent,prefix=".dedge-",delete=False) as f:
                     tmp = f.name
+                    meta=os.fstat(f.fileno())
+                    temporary_id=(meta.st_dev,meta.st_ino)
                     self._check(channel)
                     channel.stream.sendall(REQUEST.pack(self.ticket,index))
                     left = item.size
@@ -162,6 +177,8 @@ class Drop:
                     f.flush()
                     os.fsync(f.fileno())
                 self._check(channel)
+                if not still_ours():
+                    raise Cancelled("Temporary file changed")
                 try:
                     os.link(tmp,target)  # no-replace even if the name appeared after preflight
                 except FileExistsError:
@@ -169,7 +186,7 @@ class Drop:
                 else:
                     copied += 1
             finally:
-                if tmp is not None:
+                if still_ours():
                     os.unlink(tmp)
             emit()
         channel.stream.sendall(REQUEST.pack(self.ticket,DONE))

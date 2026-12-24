@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"source"))
 from role_lease import hold_role, RoleBusy
 
 
@@ -42,7 +43,7 @@ class RoleLeaseTests(unittest.TestCase):
             [sys.executable, "-B", "-c",
              "import sys, os\nfrom role_lease import hold_role, RoleBusy\n" + program,
              str(self.directory)],
-            cwd=Path(__file__).resolve().parent, timeout=10, capture_output=True, text=True)
+            cwd=Path(__file__).resolve().parents[1]/"source", timeout=10, capture_output=True, text=True)
 
     def test_separate_process_cannot_switch(self):
         with hold_role(self.directory, "windows"):

@@ -1,0 +1,140 @@
+from contextlib import suppress
+from pathlib import Path
+from threading import Thread,Event
+from unittest.mock import patch
+import os
+import time
+import unittest
+
+import test_share_channel
+from drop_batch import Entry
+from file_bridge import file_source,file_sink,EventPort,manifest,Selection,local_path,required_space
+
+
+class PortTests(unittest.TestCase):
+    def test_malformed_names_and_replaced_selection(self):
+        for name in ["..","C:\\a","subfolder/name","LPT1.txt","con","PRN.avi","NUL","com1","x.lnk","bad.url"]:
+            with self.assertRaises(ValueError):
+                manifest([[name,2]],1)
+        for data in ([[None,1]],[[False,0]],[["q",-1]],[["q",True]],[["q",1],["w",1]]):
+            with self.assertRaises(ValueError):
+                manifest(data,1)
+
+    def test_coalesce_motion_not_release(self):
+        port=EventPort(lambda _:None)
+        port.event(["down",1,3000,2])
+        port.event(["motion",1,3,4])
+        port.event(["motion",1,7,-2])
+        port.event(["up",1,["a","b"]])
+        self.assertEqual(port.poll(),["down",1,3000,2])
+        self.assertEqual(port.poll(),["motion",1,10,2])
+        self.assertEqual(port.poll(),["up",1,["a","b"]])
+        self.assertIsNone(port.poll())
+
+
+class DragTests(test_share_channel.PairFixture):
+    def setUp(self):
+        super().setUp()
+        self.origin=self.root.resolve()/"source"
+        self.folder=self.root.resolve()/"destination"
+        self.origin.mkdir();self.folder.mkdir()
+        self.a=self.origin/"选择.txt"
+        self.b=self.origin/"空白.png"
+        self.a.write_bytes(b"hello")
+        self.b.write_bytes(b"")
+        self.paths=[str(self.a),str(self.b)]
+
+    def simulate(self,*,cancel=False,accept=True,local=None):
+        source_events=[];sink_events=[];done=Event()
+        sent=[]
+        def source_note(e):
+            source_events.append(e)
+            if e[0]=="armed":
+                self.assertEqual(self.a.read_bytes(),b"hello")
+                src.event(["motion",e[1],60,22])
+                src.event(["cancel",e[1]] if cancel else ["up",e[1],local or self.paths])
+            elif e[0]=="stop":
+                if cancel:pass
+                elif not accept:done.set()
+        def sink_note(e):
+            sink_events.append(e)
+            if e[0]=="show":
+                self.assertEqual(len(e),4)
+                dst.event(["ready",e[1]])
+            elif e[0]=="release":
+                dst.event(["folder",e[1],str(self.folder)] if accept else ["cancel",e[1]])
+            elif e[0] in ("finish","stop"):
+                done.set()
+        src=EventPort(source_note);dst=EventPort(sink_note)
+        src.event(["down",77,4000,2])
+        end=time.monotonic()+3
+        def live():
+            return not done.is_set() and time.monotonic()<end
+        from file_bridge import pack
+        def record(message):
+            encoded=pack(message)
+            sent.append(encoded)
+            return encoded
+        def source(chan):
+            with suppress(EOFError,OSError):
+                file_source(chan,src,live)
+        def target(chan):
+            with suppress(EOFError,OSError):
+                file_sink(chan,dst,live)
+        with patch("file_bridge.pack",side_effect=record):
+            self.run_pair("file-source","file-sink",source,target)
+        self.assertTrue(done.is_set())
+        for packet in sent:
+            self.assertNotIn(os.fsencode(self.root),packet)
+        self.assertEqual(source_events[0],["armed",77])
+        return sink_events
+
+    def test_physical_up_required_and_no_implicit_inbox(self):
+        with patch.object(Selection,"open",side_effect=AssertionError("must not read")):
+            self.assertEqual(self.simulate(cancel=True)[-1][0],"stop")
+            self.assertEqual(self.simulate(accept=False)[-1][0],"stop")
+        self.assertFalse(list(self.folder.iterdir()))
+
+    def test_live_batch_progress_and_concurrent_name(self):
+        result=self.simulate()
+        self.assertEqual([e[0] for e in result[:3]],["show","move","release"])
+        self.assertEqual(result[-1][2:],[2,0])
+        self.assertEqual(result[-2][-1],100)
+        self.assertEqual((self.folder/self.a.name).read_bytes(),b"hello")
+        self.assertEqual((self.folder/self.b.name).read_bytes(),b"")
+        self.assertTrue(self.a.is_file())
+        self.a.write_bytes(b"hello")
+        (self.folder/self.a.name).write_bytes(b"original")
+        result=self.simulate()
+        self.assertEqual(result[-1][2:],[0,2])
+        self.assertEqual((self.folder/self.a.name).read_bytes(),b"original")
+
+    def test_no_space_rejects_before_read_and_skips_existing_names(self):
+        from types import SimpleNamespace
+        entries=[Entry("a",12),Entry("A",12),Entry("存档",90),Entry("e\u0301",5),Entry("é",5)]
+        (self.folder/"存档").write_bytes(b"x")
+        self.assertEqual(required_space(self.folder,entries),17)
+        with patch("file_bridge.shutil.disk_usage",return_value=SimpleNamespace(free=4)), \
+                patch.object(Selection,"open",side_effect=AssertionError("insufficient space must not read")):
+            result=self.simulate()
+        self.assertEqual([frame[0] for frame in result],["show","move","release","space","stop"])
+        self.assertEqual([p.name for p in self.folder.iterdir()],["存档"])
+
+    def test_same_size_change_during_read_is_rejected(self):
+        selected=Selection.from_local(str(self.a))
+        with self.assertRaisesRegex(ValueError,"Source changed"):
+            with selected.verified_reader() as reader:
+                self.assertEqual(reader.read(5),b"hello")
+                self.a.write_bytes(b"other")
+                st=self.a.stat()
+                os.utime(self.a,ns=(st.st_atime_ns,st.st_mtime_ns+1_000_000_000))
+
+    def test_original_replaced_or_link_ignored(self):
+        selected=Selection.from_local(str(self.a))
+        self.a.write_bytes(b"longer content")
+        with self.assertRaises(ValueError):
+            selected.open()
+        link=self.origin/"link"
+        link.symlink_to(self.a)
+        with self.assertRaises(ValueError):
+            local_path(str(link))

@@ -1,4 +1,4 @@
-"""Offline prototype. All participating roles must share a private per-user directory."""
+"""All participating roles must share a private per-user directory."""
 import errno
 import os
 from contextlib import contextmanager
