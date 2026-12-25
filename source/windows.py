@@ -15,7 +15,25 @@ from role_lease import hold_role, RoleBusy
 from windows_media import optional_streams,select_focus
 from windows_display import DDC, DisplaySession, SwitchWorker
 from single_screen import Focus
+from windows_cursor import EX_STYLE, POPUP, WM_SETCURSOR, HandoffCursor
 from bridge import DEAD, HEARTBEAT, PORT, READY, SIDES, Edge, Queue, Reader, first_messages, office_ip, packet, tls_context, valid_event, verify_peer, win_return_x, relative_y, native_y, elapsed32, RAW_MAX_AGE_MS
+
+def observe_mouse_contact(edge, point, boundary, stamp, eligible, monitor_from):
+    """Translate an off-desktop WH_MOUSE_LL proposal into tentative edge contact.
+
+    Windows can report x=-1, -2, ... before clipping the pointer to x=0
+    (and likewise past the right edge). Never steal an adjacent Windows
+    monitor. Only the later raw reports, checked against the real cursor
+    position in Edge.push, can cause a handoff.
+    """
+    x = point.x
+    if eligible and edge.sign * (x - boundary) > 0:
+        if monitor_from(point, 0):  # MONITOR_DEFAULTTONULL, no nearest monitor
+            eligible = False
+        else:
+            x = boundary
+    edge.observe(x, boundary, stamp, eligible)
+
 
 def serve(args, ctx, channel, state, stop, status):
     with socket.socket() as listener:
@@ -195,6 +213,7 @@ def _run(args, stop=None, status=None):
         if not cursor(C.byref(pos)):raise C.WinError(C.get_last_error())
         print(f"Native check OK; physical primary {right-left+1}x{bottom-top+1}; no sockets or hooks.")
         return
+    parked = HandoffCursor(u)
     queue=Queue()
     if stop is None: stop=threading.Event()
     state={"connected":False,"back":False,"back_y":None,"locked":False}
@@ -230,6 +249,7 @@ def _run(args, stop=None, status=None):
         if not remote:
             return
         remote=False
+        parked.restore()
         select_focus(state,"windows")
         if notify and state["connected"]:
             queue.push(["leave"])
@@ -250,6 +270,8 @@ def _run(args, stop=None, status=None):
             select_focus(state,"mac")
             remote_stamp=stamp
             edge.returned()
+            if not single:
+                parked.park(boundary_x(), remote_y, win_return_x(args.side,right,left))
         return remote
 
     def pending_return():
@@ -281,7 +303,7 @@ def _run(args, stop=None, status=None):
                     return 1
                 if remote:
                     return 1
-                edge.observe(s.pos.x,boundary_x(),s.time,can_enter() and top<=s.pos.y<=bottom)
+                observe_mouse_contact(edge,s.pos,boundary_x(),s.time,can_enter() and top<=s.pos.y<=bottom,monitor_from)
                 return call(None,code,msg,ptr)
             buttons={0x201:(0,True),0x202:(0,False),0x204:(1,True),0x205:(1,False),0x207:(2,True),0x208:(2,False)}
             if msg in buttons:
@@ -351,6 +373,8 @@ def _run(args, stop=None, status=None):
     def wnd(hwnd,msg,wp,lp):
         nonlocal left,top,right,bottom
         try:
+            if msg==WM_SETCURSOR and parked.set_cursor(hwnd):
+                return 1
             if msg==0x007E:  # WM_DISPLAYCHANGE: discard old geometry and intent
                 left,top,right,bottom=primary_bounds()
                 if display and display.core.phase==Focus.MAC:
@@ -387,7 +411,9 @@ def _run(args, stop=None, status=None):
                                     if cursor(C.byref(pos)) and edge.push(pos.x,boundary_x(),m.dx,m.dy,stamp,t,can_enter() and top<=pos.y<=bottom):
                                         enter(pos.y,stamp)
             if msg==0x0113:
-                pending_return()  # timer only handles disconnect/return, never entry
+                # Never enter on a timer. Cancel on return before any cursor repair.
+                if not pending_return() and remote and not single and not stop.is_set():
+                    parked.refresh()
                 return 0
         except Exception:
             leave(True)
@@ -396,9 +422,10 @@ def _run(args, stop=None, status=None):
     cls=WC();cls.proc=wnd;cls.instance=module;cls.name="OfficeInputBridgeLocal"
     if not sig(u,"RegisterClassW",W.ATOM,C.POINTER(WC))(C.byref(cls)):
         raise C.WinError(C.get_last_error())
-    hwnd=create(0,cls.name,cls.name,0,0,0,0,0,None,None,module,None)
+    hwnd=create(EX_STYLE,cls.name,cls.name,POPUP,0,0,1,1,None,None,module,None)
     if not hwnd:
         raise C.WinError(C.get_last_error())
+    parked.attach(hwnd)
     rid=RID(1,2,0x100,hwnd)
     if not register(C.byref(rid),1,C.sizeof(RID)):
         raise C.WinError(C.get_last_error())
@@ -447,6 +474,7 @@ def _run(args, stop=None, status=None):
     except KeyboardInterrupt:
         pass
     finally:
+        parked.restore()
         if display:
             display.emergency(connected=False)
         leave(True);stop.set()

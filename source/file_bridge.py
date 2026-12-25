@@ -64,22 +64,71 @@ def local_path(raw,folder=False):
     return path,info
 
 
+if os.name=="nt":
+    import ctypes as C
+    from ctypes import wintypes as W
+    import msvcrt
+
+    class _BasicInfo(C.Structure):
+        _fields_=[("created",C.c_int64),("accessed",C.c_int64),("written",C.c_int64),
+                  ("changed",C.c_int64),("attributes",W.DWORD)]
+
+    _kernel=C.WinDLL("kernel32",use_last_error=True)
+    _metadata=_kernel.GetFileInformationByHandleEx
+    _metadata.argtypes=[W.HANDLE,C.c_int,C.c_void_p,W.DWORD]
+    _metadata.restype=W.BOOL
+    _create=_kernel.CreateFileW
+    _create.argtypes=[W.LPCWSTR,W.DWORD,W.DWORD,C.c_void_p,W.DWORD,W.DWORD,W.HANDLE]
+    _create.restype=W.HANDLE
+    _close=_kernel.CloseHandle
+    _close.argtypes=[W.HANDLE]
+    _close.restype=W.BOOL
+
+    def _changed(handle):
+        info=_BasicInfo()
+        if not _metadata(handle,0,C.byref(info),C.sizeof(info)):  # FileBasicInfo
+            raise C.WinError(C.get_last_error())
+        if info.attributes & (0x400|0x1000|0x40000|0x400000):
+            raise ValueError("Unsupported local object")
+        return info.changed
+
+    def _selected_change(path):
+        # Attributes only, shared read/write/delete, OPEN_EXISTING, do not follow reparse points.
+        # No file data is opened until the destination confirms a specific request.
+        handle=_create(str(path),0x80,7,None,3,0x00200000,None)
+        if handle==W.HANDLE(-1).value:
+            raise C.WinError(C.get_last_error())
+        try:
+            return _changed(handle)
+        finally:
+            _close(handle)
+
+
 @dataclass(frozen=True)
 class Selection:
     path:Path
     entry:Entry
     fingerprint:tuple
+    windows_change:int|None=None
 
     @staticmethod
     def identity(st):
-        return st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns
+        # On Windows 3.12, path stat may report creation time as ctime
+        # while fstat reports metadata change time. Compare like with like.
+        stamp=getattr(st,"st_birthtime_ns",st.st_ctime_ns) if os.name=="nt" else st.st_ctime_ns
+        return st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,stamp
+
+    def _matches_handle(self,fd):
+        return (self.identity(os.fstat(fd))==self.fingerprint and
+                (self.windows_change is None or _changed(msvcrt.get_osfhandle(fd))==self.windows_change))
 
     @classmethod
     def from_local(cls,raw):
         path,info=local_path(raw)
         if path.suffix.casefold() in (".url",".lnk",".scf",".webloc",".pif",".alias"):
             raise ValueError("Shortcut not permitted")
-        return cls(path,Entry(path.name,info.st_size),cls.identity(info))
+        change=_selected_change(path) if os.name=="nt" else None
+        return cls(path,Entry(path.name,info.st_size),cls.identity(info),change)
 
     def open(self):
         path,info=local_path(str(self.path))
@@ -87,7 +136,7 @@ class Selection:
             raise ValueError("Selection changed")
         fd=os.open(path,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0))
         try:
-            if self.identity(os.fstat(fd))!=self.fingerprint:
+            if not self._matches_handle(fd):
                 raise ValueError("Selection replaced")
             return os.fdopen(fd,"rb")
         except BaseException:
@@ -101,7 +150,7 @@ class Selection:
             yield reader
             _,info=local_path(str(self.path))
             if (self.identity(info)!=self.fingerprint or
-                    self.identity(os.fstat(reader.fileno()))!=self.fingerprint):
+                    not self._matches_handle(reader.fileno())):
                 raise ValueError("Source changed while copying")
 
 

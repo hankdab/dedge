@@ -164,7 +164,7 @@ private struct ConnectionPreferences {
     }
 }
 
-private final class Surface:NSView {
+final class Surface:NSView {
     override var isOpaque:Bool { true }
     override func draw(_ dirtyRect:NSRect) {
         NSColor.windowBackgroundColor.setFill()
@@ -271,18 +271,15 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private let leftName=NSTextField(labelWithString:"Windows")
     private let rightName=NSTextField(labelWithString:"Mac")
     private let layoutHint=NSTextField(wrappingLabelWithString:"屏幕左右位置由 Windows 端选择，连接后显示。")
-    private let versionLabel=NSTextField(labelWithString:"v0.4 候选")
+    private let versionLabel=NSTextField(labelWithString:"v0.4.1")
     let start=NSButton(title:"连接到 Windows",target:nil,action:nil)
     let stop=NSButton(title:"断开连接",target:nil,action:nil)
     let access=NSButton(title:"设备控制和数据访问…",target:nil,action:nil)
-    private let permissionState=NSTextField(labelWithString:"未检查")
-    private let permissionNote=NSTextField(wrappingLabelWithString:"")
-    private var permissionGuide:NSPopover?
+    private var permissionGuide:PermissionGuide?
     private let captureOnly:Bool
     private let preferences:ConnectionPreferences?
     private var saved=ConnectionSettings()
     private var pendingAddresses:(host:String,local:String,automatic:Bool)?
-    private var guideShown=false
     private var preferencesReadable=true
     let pairingButton=NSButton(title:"选择配对目录…",target:nil,action:nil)
     let pairingLabel=NSTextField(labelWithString:"使用默认配对目录")
@@ -474,7 +471,7 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let wordmark=text("dedge",size:32,weight:.semibold)
         let tagline=text("消除边界，一套键鼠，两台电脑",size:15)
         tagline.textColor = .secondaryLabelColor
-        versionLabel.stringValue=previewOnly ? "离线预览 · v0.4" : "v0.4 候选"
+        versionLabel.stringValue=previewOnly ? "离线预览 · v0.4.1" : "v0.4.1"
         versionLabel.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
         versionLabel.textColor = .secondaryLabelColor
         let elastic=NSView();elastic.setContentHuggingPriority(.defaultLow,for:.horizontal)
@@ -558,6 +555,7 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         start.target=self;start.action=#selector(connect)
         stop.target=self;stop.action=#selector(disconnect)
         access.target=self;access.action=#selector(requestAccess)
+        access.toolTip="显示当前 App 的位置，复制路径或打开系统设置。快捷键 ⌘I。"
         pairingButton.target=self;pairingButton.action=#selector(selectPairing)
         start.keyEquivalent="\r";start.bezelStyle = .rounded;stop.bezelStyle = .rounded
         window.initialFirstResponder=host
@@ -662,25 +660,38 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     }
     private func makeSetupGuide()->NSAlert {
         let guide=NSAlert()
-        guide.messageText="第一次连接 dedge"
-        guide.informativeText="1. 两端选择相同模式和键鼠来源。Windows 设置左右位置。本机地址自动识别，首次只填对端地址。多网卡时可手动选择。\n\n2. 在 Mac 的「设备控制和数据访问」授权 dedge。用 Mac 键鼠时还需允许输入监控。\n\n3. Windows 启用共享，Mac 连接。双屏推过边缘，单屏先在 Windows 校准显示器再用快捷键切换。F12 返回键鼠所在电脑。\n\n4. 如需文件、剪贴板或声音，先断开再在两端开启。系统声音选择相同方向。"
+        let local=bind.stringValue.isEmpty ? "从本机地址列表选择网卡。" : "本机地址已填。"
+        let input=selection.reverse ? "使用 Mac 键鼠还需要「输入监控」。" : ""
+        let mode=selection.single ? "单屏先在 Windows 校准显示器，使用快捷键切换，鼠标不能越界。" : "在 Windows 选择 Mac 的左右位置。"
+        guide.messageText="连接 Windows 与这台 Mac"
+        guide.informativeText="1.  核对地址和布局\n\(local)把 Windows「连接设置」中的本机 IPv4 填到这里。两端选择相同的键鼠来源。\(mode)\n\n2.  允许设备控制\n点「查看权限步骤」打开「设备控制和数据访问」引导，直接定位正在运行的应用。\(input)\n\n3.  开始共享\n先在 Windows 点「启用键鼠共享」，再在 Mac 点「连接到 Windows」。按 F12 返回键鼠所在的电脑。"
         guide.alertStyle = .informational
-        guide.addButton(withTitle:"知道了")
-        guide.addButton(withTitle:"暂不提示")
+        guide.addButton(withTitle:"查看权限步骤")
+        guide.addButton(withTitle:"核对地址")
+        guide.addButton(withTitle:"稍后").keyEquivalent="\u{1b}"
+        for b in guide.buttons.prefix(2) {b.isEnabled = child==nil && retiring==nil}
         return guide
     }
 
     @objc func showSetupGuide() {
         guard window?.isVisible==true,window.attachedSheet==nil else {return}
-        if !guideShown {guideShown=true}
         let guide=makeSetupGuide()
-        guide.beginSheetModal(for:window) { [weak self] _ in
-            guard let self,!self.previewOnly else{return}
-            var next=self.saved;next.onboardingDismissed=true
-            do {try self.preferences?.save(next);self.saved=next}
-            catch {self.show(.error,"没能保存引导状态，原连接设置没有改动。")}
+        guide.beginSheetModal(for:window) { [weak self] response in
+            guard let self else{return}
+            if !self.previewOnly && self.preferencesReadable {
+                var next=self.saved
+                next.onboardingDismissed=true
+                do {try self.preferences?.save(next);self.saved=next}
+                catch {self.show(.error,"没能保存引导状态，原连接设置没有改动。")}
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self,self.child==nil,self.retiring==nil else{return}
+                if response == .alertFirstButtonReturn {self.requestAccess()}
+                else if response == .alertSecondButtonReturn {self.window.makeFirstResponder(self.host)}
+            }
         }
     }
+
     func applicationDidBecomeActive(_ notification:Notification) {
         if window != nil && child==nil && !previewOnly && preferencesReadable {identify(true)}
         if permissionGuide?.isShown == true || stateTitle.stringValue==LinkState.permission.label {
@@ -705,99 +716,34 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         pairingButton.isEnabled = !running;access.isEnabled = !running
     }
     @objc func requestAccess() {
-        refreshPermission()
-        guard window.isVisible else {return}
+        guard child==nil,retiring==nil,window?.attachedSheet==nil else {return}
         if permissionGuide==nil {
-            let header=text("设备控制和数据访问",size:16,weight:.semibold)
-            permissionState.font = .systemFont(ofSize:13,weight:.semibold)
-            permissionNote.font = .systemFont(ofSize:13)
-            permissionNote.textColor = .secondaryLabelColor
-            let locate=NSButton(title:"打开系统设置",target:self,action:#selector(openPermissionSettings))
-            let refresh=NSButton(title:"刷新授权状态",target:self,action:#selector(refreshPermission))
-            let copy=NSButton(title:"复制 App 路径",target:self,action:#selector(copyAppPath))
-            let prompt=NSButton(title:"请求系统授权提示",target:self,action:#selector(promptForPermission))
-            let path=NSTextField(wrappingLabelWithString:Bundle.main.bundlePath)
-            path.isSelectable=true;path.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
-            path.textColor = .secondaryLabelColor
-            let actions=horizontal([locate,refresh,copy],spacing:8)
-            let manual=text("旧版系统：隐私与安全性 → 辅助功能",size:12)
-            manual.textColor = .secondaryLabelColor
-            let panel=vertical([header,permissionState,permissionNote,actions,manual,prompt,path],spacing:9)
-            panel.translatesAutoresizingMaskIntoConstraints=false
-            let controller=NSViewController()
-            controller.view=NSView(frame:NSRect(x:0,y:0,width:410,height:260))
-            controller.view.addSubview(panel)
-            NSLayoutConstraint.activate([
-                panel.leadingAnchor.constraint(equalTo:controller.view.leadingAnchor,constant:17),
-                panel.trailingAnchor.constraint(equalTo:controller.view.trailingAnchor,constant:-17),
-                panel.topAnchor.constraint(equalTo:controller.view.topAnchor,constant:14),
-                panel.bottomAnchor.constraint(lessThanOrEqualTo:controller.view.bottomAnchor,constant:-10),
-                permissionNote.widthAnchor.constraint(equalTo:panel.widthAnchor),
-                path.widthAnchor.constraint(equalTo:panel.widthAnchor)
-            ])
-            for button in [locate,copy,prompt] {button.isEnabled = !previewOnly}
-            let pop=NSPopover();pop.contentViewController=controller
-            pop.behavior = .transient;pop.contentSize=NSSize(width:410,height:260)
-            permissionGuide=pop
+            let guide=PermissionGuide(bundleURL:Bundle.main.bundleURL,preview:previewOnly)
+            guide.onRefresh={ [weak self] in self?.refreshPermission() }
+            permissionGuide=guide
         }
-        permissionGuide?.show(relativeTo:access.bounds,of:access,preferredEdge:.maxY)
+        refreshPermission()
+        if window.isVisible {permissionGuide?.present(from:window)}
     }
 
     @objc func refreshPermission() {
+        guard child==nil,retiring==nil else{return}
+        let state:GuideAccess
         if previewOnly {
-            permissionState.stringValue="离线预览：未检查系统授权"
-            permissionNote.stringValue="正式连接时只给使用中的 dedge 授权。不要把预览版、终端或 Python 加入权限列表。"
-            show(.permission,"离线预览不会请求权限。正式连接前，在系统设置中为 dedge 开启「设备控制和数据访问」。")
-            return
-        }
-        let control=CGPreflightPostEventAccess()
-        let listening = !selection.reverse || CGPreflightListenEventAccess()
-        let granted=control && listening
-        let sound = selection.sound != "mac" || CGPreflightScreenCaptureAccess()
-        permissionState.stringValue=granted ? "键鼠权限已就绪" : "尚需授权"
-        if !control {
-            permissionNote.stringValue="打开「设备控制和数据访问」，仅为 dedge 开启。若列表中没有，点「+」再按 Command + Shift + G 粘贴下方路径。"
-        } else if !listening {
-            permissionNote.stringValue="Mac 键鼠作为来源时，还需在「隐私与安全性」的「输入监控」中允许 dedge。"
-        } else if !sound {
-            permissionNote.stringValue="共享 Mac 声音还需授权「屏幕与系统音频录制」。不开启也可以使用键鼠。不会录制麦克风。"
+            state = .preview
         } else {
-            permissionNote.stringValue="只需要给当前使用的 dedge 授权。若仍有错误，可手动刷新状态。"
+            state = GuideAccess.next(control:CGPreflightPostEventAccess(),
+                input:!selection.reverse || CGPreflightListenEventAccess(),
+                sound:selection.sound != "mac" || CGPreflightScreenCaptureAccess())
         }
-        if child==nil && (permissionGuide?.isShown == true || stateTitle.stringValue==LinkState.permission.label) {
-            if granted {show(.idle,"设备控制已授权，现在可以连接。")}
-            else {show(.permission,"授权后回到 dedge 自动复查；也可点「刷新授权状态」。")}
-        }
-    }
-
-    @objc func openPermissionSettings() {
-        guard !previewOnly else {return}
-        let pane:String
-        if !CGPreflightPostEventAccess() {pane="Privacy_Accessibility"}
-        else if selection.reverse && !CGPreflightListenEventAccess() {pane="Privacy_ListenEvent"}
-        else if selection.sound=="mac" && !CGPreflightScreenCaptureAccess() {pane="Privacy_ScreenCapture"}
-        else {pane="Privacy_Accessibility"}
-        let urls=["com.apple.preference.security","com.apple.settings.PrivacySecurity.extension"].compactMap {
-            URL(string:"x-apple.systempreferences:"+$0+"?"+pane)
-        }
-        if !urls.contains(where:{NSWorkspace.shared.open($0)}) {
-            permissionNote.stringValue="请手动打开系统设置的「隐私与安全性」，选择对应的权限项目。"
-        }
-    }
-
-    @objc func promptForPermission() {
-        guard !previewOnly else {return}
-        if !CGPreflightPostEventAccess() {_=CGRequestPostEventAccess()}
-        else if selection.reverse && !CGPreflightListenEventAccess() {_=CGRequestListenEventAccess()}
-        else if selection.sound=="mac" && !CGPreflightScreenCaptureAccess() {openPermissionSettings()}
-        refreshPermission()
-    }
-
-    @objc func copyAppPath() {
-        guard !previewOnly else {return}
-        NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setString(Bundle.main.bundlePath,forType:.string) {
-            permissionNote.stringValue="已复制 App 路径。点击系统设置的「+」，按 Command + Shift + G 粘贴。"
+        permissionGuide?.render(state)
+        guard preferencesReadable else {return}
+        switch state {
+        case .preview: show(.permission,"离线预览不会请求权限。正式连接时请只给正在运行的 dedge 授权。")
+        case .control: show(.permission,"点「设备控制和数据访问…」，按步骤定位并允许当前的 dedge。")
+        case .input: show(.permission,"请在「输入监控」允许当前的 dedge 使用 Mac 键鼠。")
+        case .sound: show(.idle,"键鼠权限已就绪。若要共享 Mac 声音，请允许录制系统音频。")
+        case .ready: show(.idle,"权限已就绪。请先在 Windows 启用键鼠共享，再点击连接。")
         }
     }
 
@@ -826,9 +772,9 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         guard preferencesReadable else {show(.error,"请先检查本机连接设置。原文件未改动。");return}
         let keys=["mac.crt","mac.key","win.crt"].map{pairing.appendingPathComponent($0).path}
         guard keys.allSatisfy({FileManager.default.isReadableFile(atPath:$0)}) else {show(.error,"未找到完整配对材料，请选择包含 Mac 配对证书的目录。"); return}
-        guard CGPreflightPostEventAccess() else {show(.permission,"在系统设置中授权 dedge 的「设备控制和数据访问」，再点连接。");return}
+        guard CGPreflightPostEventAccess() else {requestAccess();return}
         guard !selection.reverse || CGPreflightListenEventAccess() else {
-            show(.permission,"以 Mac 为键鼠来源还需要「输入监控」。请在系统设置中允许后再连接。")
+            requestAccess()
             return
         }
         guard let interpreter=FeatureEndpoint.interpreter,let helper=Bundle.main.url(forResource:"mac_transport",withExtension:"py") else {
@@ -1016,7 +962,13 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         case "permission": show(.permission,"在系统设置中为 dedge 开启「设备控制和数据访问」，然后重试。")
         default:break
         }
-        guard let view=window.contentView else {throw CocoaError(.fileWriteUnknown)}
+        let sample: PermissionGuide?
+        if state.hasPrefix("access-") {
+            let demo=PermissionGuide(bundleURL:URL(fileURLWithPath:"/Applications/OfficeInputBridge.app"),preview:true)
+            demo.render(state=="access-input" ? .input : state=="access-ready" ? .ready : .control)
+            sample=demo
+        } else {sample=nil}
+        guard let view=sample?.panel.contentView ?? window.contentView else {throw CocoaError(.fileWriteUnknown)}
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
         guard let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) else {throw CocoaError(.fileWriteUnknown)}
@@ -1088,7 +1040,27 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         settingCommand(command)
         precondition(selection == .standard)
         let guide=makeSetupGuide()
-        precondition(guide.buttons.count==2 && guide.informativeText.contains("F12") && guide.informativeText.contains("设备控制和数据访问"))
+        precondition(guide.buttons.count==3 && guide.informativeText.contains("F12") && guide.informativeText.contains("设备控制和数据访问"))
+        precondition(guide.buttons[0].title=="查看权限步骤" && guide.buttons[1].title=="核对地址")
+        precondition(GuideAccess.next(control:false,input:false,sound:false) == .control)
+        precondition(GuideAccess.next(control:true,input:false,sound:false) == .input)
+        precondition(GuideAccess.next(control:true,input:true,sound:false) == .sound)
+        precondition(GuideAccess.next(control:true,input:true,sound:true) == .ready)
+        let demoURL=URL(fileURLWithPath:"/Applications/中文 示例/OfficeInputBridge.app")
+        let panel=PermissionGuide(bundleURL:demoURL,preview:true)
+        for state in [GuideAccess.control,.input,.sound,.ready,.preview] {
+            panel.render(state)
+            precondition(!panel.copy.isEnabled && !panel.copyOpen.isEnabled && !panel.locate.isEnabled && !panel.open.isEnabled)
+            precondition(panel.path.stringValue == demoURL.path && panel.path.isSelectable)
+            if state != .ready {
+                precondition(panel.instructions.stringValue.contains("OfficeInputBridge.app"))
+                precondition(panel.instructions.stringValue.contains("Command + Shift + G"))
+            }
+            guard let area=panel.panel.contentView else {preconditionFailure("Missing guide")}
+            area.layoutSubtreeIfNeeded()
+            let bottom=area.convert(panel.close.bounds,from:panel.close)
+            precondition(area.bounds.contains(bottom) && bottom.minY>=8,"Permission actions clipped")
+        }
         precondition(start.isEnabled && !stop.isEnabled && child==nil)
         host.stringValue="8.8.8.8";connect()
         precondition(child==nil && status.stringValue.contains("IPv4"))

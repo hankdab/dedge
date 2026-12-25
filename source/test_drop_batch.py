@@ -24,7 +24,7 @@ class BatchTests(test_share_channel.PairFixture):
     def setUp(self):
         super().setUp()
         self.token=uuid.uuid4()
-        self.target=self.root/"chosen"
+        self.target=self.root.resolve()/"chosen"  # macOS temporary paths may start at /var -> /private/var
         self.target.mkdir()
 
     def test_many_files_zero_length_duplicates_and_progress(self):

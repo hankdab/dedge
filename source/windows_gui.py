@@ -9,7 +9,8 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog
+from windows_view import Window
 from types import SimpleNamespace
 import windows
 import local_ipv4
@@ -80,7 +81,7 @@ PHASES = {
     "paused": "已暂停",
     "error": "共享未完成",
 }
-DEFAULT_DETAIL = "本机地址自动识别。首次填写对端地址，在两端选择相同的共享模式。"
+DEFAULT_DETAIL = "先在 Windows 启用共享，再到 Mac 点「连接到 Windows」。"
 
 
 class UI:
@@ -116,16 +117,10 @@ class UI:
                 self.custom_pairing=True
         self.phase = "idle"
         self.display_scale=max(1.0,min(2.5,float(root.tk.call("tk","scaling"))/(96/72)))
-        self.guide_window=None
+        self.default_pairing=default_pairing
+        self.guide_seen=saved.get("guide_seen") is True
         root.title("dedge")
         root.protocol("WM_DELETE_WINDOW", self.close)
-        frame = ttk.Frame(root, padding=(26, 20, 26, 16))
-        frame.pack(fill="both", expand=True)
-        frame.columnconfigure(1, weight=1)
-        self.frame = frame
-        styles = ttk.Style(root)
-        self.surface = styles.lookup("TFrame", "background") or root.cget("background")
-        self.ink = styles.lookup("TLabel", "foreground") or "#1b2525"
         self.status_title = tk.StringVar(value=PHASES["idle"])
         self.status = tk.StringVar(value=DEFAULT_DETAIL)
         self.hint = tk.StringVar()
@@ -133,100 +128,16 @@ class UI:
         self.bind = tk.StringVar(value=old_bind)
         self.peer = tk.StringVar(value=old_peer)
 
-        def title(parent, text):
-            return ttk.Label(parent,text=text,font=("Microsoft YaHei UI",10,"bold"))
-
-        ttk.Label(frame,text="dedge",font=("Segoe UI",24,"bold")).grid(row=0,column=0,sticky="w")
-        ttk.Label(frame,text="v0.4 候选").grid(row=0,column=1,sticky="e")
-        ttk.Label(frame,text="消除边界，一套键鼠，两台电脑").grid(row=1,column=0,columnspan=2,sticky="w",pady=(0,11))
-        ttk.Label(frame,textvariable=self.status_title,font=("Microsoft YaHei UI",12,"bold")).grid(row=2,column=0,columnspan=2,sticky="w")
-        self.status_view=ttk.Label(frame,textvariable=self.status,wraplength=500)
-        self.status_view.grid(row=3,column=0,columnspan=2,sticky="w",pady=(2,12))
-        ttk.Separator(frame).grid(row=4,column=0,columnspan=2,sticky="ew")
-
-        title(frame,"共享模式").grid(row=5,column=0,sticky="w",pady=(10,6))
-        self.mode=ttk.Combobox(frame,values=MODE_LABELS,state="readonly",width=23)
-        self.mode.current(2 if self.options.mode=="single" else 1 if self.options.source=="mac" else 0)
-        self.mode.grid(row=5,column=1,sticky="ew",padx=(14,0),pady=(9,6))
-        self.mode.bind("<<ComboboxSelected>>",self.change_sharing)
-        self.diagram=tk.Canvas(frame,height=round(65*self.display_scale),bg=self.surface,highlightthickness=1,highlightbackground="#87948f",takefocus=False)
-        self.diagram.grid(row=6,column=0,columnspan=2,sticky="ew")
-        self.diagram.bind("<Configure>",lambda _:self.draw_diagram())
-        self.hint_view=ttk.Label(frame,textvariable=self.hint,wraplength=500)
-        self.hint_view.grid(row=7,column=0,columnspan=2,sticky="w",pady=(5,5))
-        self.arrangement=ttk.Label(frame,text="Mac 的位置")
-        self.arrangement.grid(row=8,column=0,sticky="w",pady=3)
-        self.calibrate=ttk.Button(frame,text="设置显示器和快捷键…",command=self.configure_display)
-        self.calibrate.grid(row=8,column=1,sticky="ew",padx=(14,0),pady=3)
-        self.side_pick=ttk.Combobox(frame,values=list(SIDE_LABELS.values()),state="readonly")
-        self.side_pick.current(SIDES.index(self.side))
-        self.side_pick.grid(row=8,column=1,sticky="ew",padx=(14,0),pady=3)
-        self.side_pick.bind("<<ComboboxSelected>>",self.change_side)
-
-        title(frame,"共享设置").grid(row=9,column=0,sticky="w",pady=(12,4))
-        ttk.Button(frame,text="设置引导…",command=self.show_guide).grid(row=9,column=1,sticky="e",pady=(8,4))
-        self.entries=[]
-        for row,(label,variable) in enumerate((("本机 Windows IPv4",self.bind),("指定 Mac IPv4",self.peer)),start=10):
-            ttk.Label(frame,text=label).grid(row=row,column=0,sticky="w",pady=3)
-            if row==10:
-                local=ttk.Frame(frame)
-                local.grid(row=row,column=1,sticky="ew",padx=(14,0),pady=3)
-                field=ttk.Combobox(local,textvariable=variable,width=16)
-                field.pack(side="left",fill="x",expand=True)
-                self.detect=ttk.Button(local,text="自动识别",command=self.detect_local)
-                self.detect.pack(side="left",padx=(6,0))
-                self.entries.append(self.detect)
-                self.local_pick=field
-            else:
-                field=ttk.Entry(frame,textvariable=variable)
-                field.grid(row=row,column=1,sticky="ew",padx=(14,0),pady=3)
-            self.entries.append(field)
+        self.view = Window(self, list(SIDE_LABELS.values()), MODE_LABELS, SOUND_LABELS, SOUND_KEYS)
+        self.update_path()
         self.bind.trace_add("write",self.edited_local)
         self.peer.trace_add("write",lambda *_:self.identify(False))
         if not self.offline:
             self.identify(True)
             root.bind("<FocusIn>",lambda e:self.identify(True) if e.widget is root else None,add="+")
-        self.pair_label=tk.StringVar()
-        self.update_path()
-        tools=ttk.Frame(frame)
-        tools.grid(row=12,column=0,columnspan=2,sticky="ew",pady=(6,11))
-        self.pick=ttk.Button(tools,text="选择配对目录…",command=self.select)
-        self.pick.pack(side="left",padx=(0,11))
-        ttk.Label(tools,textvariable=self.pair_label).pack(side="left")
-        share=ttk.Frame(frame)
-        share.grid(row=13,column=0,columnspan=2,sticky="ew",pady=(0,9))
-        self.clip=tk.BooleanVar(value=self.options.clipboard)
-        self.files=tk.BooleanVar(value=self.options.files)
-        self.clip_box=ttk.Checkbutton(share,text="剪贴板",variable=self.clip,command=self.change_sharing)
-        self.file_box=ttk.Checkbutton(share,text="拖文件",variable=self.files,command=self.change_sharing)
-        self.clip_box.pack(side="left",padx=(0,12))
-        self.file_box.pack(side="left")
-        self.sound=ttk.Combobox(share,values=SOUND_LABELS,state="readonly",width=17)
-        self.sound.current(SOUND_KEYS.index(self.options.sound))
-        self.sound.pack(side="right")
-        ttk.Label(share,text="系统声音").pack(side="right",padx=8)
-        self.sound.bind("<<ComboboxSelected>>",self.change_sharing)
-        ttk.Separator(frame).grid(row=14,column=0,columnspan=2,sticky="ew")
-
-        footer=ttk.Frame(frame)
-        footer.grid(row=15,column=0,columnspan=2,sticky="ew",pady=(9,0))
-        footer.columnconfigure(0,weight=1)
-        self.escape=title(footer,"F12  返回 Windows")
-        self.escape.grid(row=0,column=0,sticky="w")
-        self.feature_note=ttk.Label(footer,text="共享功能需两端同时开启")
-        self.feature_note.grid(row=1,column=0,sticky="w",pady=(1,0))
-        self.start=ttk.Button(footer,text="启用键鼠共享",command=self.enable)
-        self.stop=ttk.Button(footer,text="停止共享",command=self.disable)
-        self.start.grid(row=0,column=1,rowspan=2,sticky="e")
-        self.stop.grid(row=0,column=1,rowspan=2,sticky="e")
-        frame.bind("<Configure>",self.fit_messages)
         self.set_running(False)
-        self.show("idle",DEFAULT_DETAIL)
+        self.show("idle",self.view.idle_hint())
         root.update_idletasks()
-        min_w=max(round(548*self.display_scale),frame.winfo_reqwidth())
-        min_h=max(round(512*self.display_scale),frame.winfo_reqheight())
-        root.minsize(min_w,min_h)
-        root.geometry(f"{max(round(632*self.display_scale),min_w+8)}x{max(round(552*self.display_scale),min_h+8)}")
         root.after(60,self.refresh)
         if not offline:
             self.refresh_address_hint()
@@ -250,8 +161,10 @@ class UI:
         if hint:
             self.status.set(hint)
         elif self.status.get()==self.last_address_hint:
-            self.status.set(DEFAULT_DETAIL)
+            self.status.set(self.view.idle_hint())
         self.last_address_hint=hint
+        if self.view.page == "guide":
+            self.view.update_guide()
 
     def edited_local(self,*_):
         if not self.auto_writing:
@@ -294,7 +207,7 @@ class UI:
             except OSError:
                 return False
             self.monitor,self.shortcut=profile,shortcut
-            self.draw_diagram()
+            self.show("idle", "显示器和切换快捷键已保存。")
             return True
         self.display_dialog=DisplaySettings(self.root,self.monitor,self.shortcut,save,self.offline)
 
@@ -308,7 +221,13 @@ class UI:
         try:
             save_layout(self.layout_path,{"sharing":options.fields})
             self.options=options
-            self.show("idle","请先设置并校准主显示器。" if single and not self.monitor else "两端请使用相同的模式和键鼠来源。")
+            if single and not self.monitor:
+                detail = "请先设置并校准主显示器。"
+            elif self.view.page == "sharing":
+                detail = "选项已保存。请在 Mac 开启相同的共享项。"
+            else:
+                detail = "已保存。请在 Mac 选择相同的模式和键鼠来源。"
+            self.show("idle", detail)
         except OSError:
             self.show("error","未能保存共享选项，已恢复原设置。")
         self.set_running(False)
@@ -337,51 +256,22 @@ class UI:
 
 
     def show_guide(self):
-        if self.guide_window and self.guide_window.winfo_exists():
-            self.guide_window.lift()
+        self.view.go("guide")
+
+    def mark_guide_seen(self):
+        if self.guide_seen or self.active:
             return
-        guide=tk.Toplevel(self.root)
-        if self.offline:
-            guide.withdraw()
-        guide.title("dedge 设置引导")
-        guide.transient(self.root)
-        self.guide_window=guide
-        inside=ttk.Frame(guide,padding=18)
-        inside.pack(fill="both",expand=True)
-        ttk.Label(inside,text="第一次共享键鼠",font=("Microsoft YaHei UI",12,"bold")).pack(anchor="w",pady=(0,8))
-        for step in (
-            "1. 本机地址会自动识别，首次填写对端地址。多网卡时可从列表选。",
-            "2. 两端选择相同的模式和键鼠来源。双屏设置左右位置，单屏请先校准显示器。",
-            "3. 在 Mac 的「设备控制和数据访问」授权 dedge，用 Mac 键鼠时还需要输入监控。",
-            "4. Windows 启用共享，Mac 连接。双屏可推过边缘，单屏只用快捷键。F12 返回键鼠所在电脑。",
-            "5. 剪贴板、文件和系统声音需两端分别开启，声音方向要一致。",
-        ):
-            ttk.Label(inside,text=step,wraplength=430).pack(anchor="w",pady=(0,6))
-        def dismiss():
-            try:
-                save_layout(self.layout_path,{"guide_seen":True})
-            except OSError:
-                self.show("error","无法保存引导状态。")
-            guide.destroy()
-        guide.protocol("WM_DELETE_WINDOW",dismiss)
-        guide.bind("<Escape>",lambda _:dismiss())
-        close=ttk.Button(inside,text="知道了",command=dismiss)
-        close.pack(anchor="e",pady=(6,0))
-        if not self.offline:
-            guide.grab_set()
-            close.focus_set()
-
-
-    def fit_messages(self,event):
-        width=max(275,event.width-52)
-        for label in (self.status_view,self.hint_view):
-            if label.winfo_pixels(str(label.cget("wraplength"))) != width:
-                label.configure(wraplength=width)
+        try:
+            save_layout(self.layout_path, {"guide_seen": True})
+            self.guide_seen = True
+        except OSError:
+            self.show("error", "无法保存引导状态。原设置已保留。")
 
     def show(self,phase,detail):
         self.phase=phase
         self.status_title.set(PHASES[phase])
         self.status.set(detail)
+        self.view.update_state()
         self.draw_diagram()
 
     def draw_diagram(self):
@@ -393,39 +283,65 @@ class UI:
         if self.options.source=="mac":
             self.hint.set("从 Mac "+("右缘" if mac_left else "左缘")+"进入 Windows，Windows "+
                           ("左缘" if mac_left else "右缘")+"返回 Mac。")
-        c=self.diagram
-        c.delete("all")
-        width=max(c.winfo_width(),260)
-        k=self.display_scale
-        y=16*k
-        if self.options.mode=="single":
+        if self.options.mode == "single":
             self.hint.set(shortcut_text(self.shortcut)+" 切换 · 鼠标和文件都不能越界 · "+
                           ("已校准" if self.monitor else "需先进行往返测试"))
-            c.create_rectangle(width/2-28*k,7*k,width/2+28*k,36*k,outline=self.ink,width=2)
-            c.create_line(width/2,36*k,width/2,41*k,fill=self.ink,width=2)
-            c.create_text(width/2,52*k,text="Windows   /   Mac    ·    共用一台显示器",fill=self.ink,font=("Microsoft YaHei UI",9))
-            return
-        a,b=width*.31,width*.69
-        if self.phase=="paired":
-            # Connected direction is stated in text as well as shown graphically.
-            c.create_line(a+25*k,y+6*k,b-25*k,y+6*k,arrow="both",fill="#2b7165",width=2)
-        else:
-            c.create_line(a+25*k,y+6*k,b-25*k,y+6*k,dash=(3,5),fill="#687674")
-        for x,device in ((a,"Mac" if mac_left else "Windows"),(b,"Windows" if mac_left else "Mac")):
-            is_mac=device=="Mac"
-            c.create_rectangle(x-13*k,y-7*k,x+13*k,y+10*k,outline=self.ink,width=2)
-            if is_mac:
-                c.create_line(x-18*k,y+12*k,x+18*k,y+12*k,fill=self.ink,width=2)
-            else:
-                c.create_line(x,y+10*k,x,y+15*k,fill=self.ink,width=2)
-                c.create_line(x-7*k,y+15*k,x+7*k,y+15*k,fill=self.ink,width=2)
-            c.create_text(x,y+23*k,text=device,anchor="n",fill=self.ink,font=("Segoe UI",9,"bold"))
-            c.create_text(x,y+36*k,text="键鼠来源" if is_mac==(self.options.source=="mac") else "接收键鼠",anchor="n",fill=self.ink,font=("Microsoft YaHei UI",8))
+        self.view.draw()
 
     def update_path(self):
         name=self.pairing.name
         self.pair_label.set(("已选目录："+name[:22]+("…" if len(name)>22 else ""))
                             if self.custom_pairing else "使用默认配对目录")
+        self.default_path.state(["!disabled"] if self.custom_pairing and not self.active else ["disabled"])
+
+    def reset_pairing(self):
+        if self.active or not self.custom_pairing:
+            return
+        try:
+            save_layout(self.layout_path, {"pairing": None})
+        except OSError:
+            self.show("error", "默认目录未能保存，继续使用原目录。")
+            return
+        self.custom_pairing = False
+        self.pairing = self.default_pairing
+        self.update_path()
+        self.show("idle", "已恢复默认配对目录。原配对文件未移动。")
+
+    def valid_addresses(self):
+        try:
+            bind, peer = map(office_ip, (self.bind.get().strip(), self.peer.get().strip()))
+        except (TypeError, ValueError):
+            return None
+        if bind == peer or any(peer == ip for ip, _ in self.adapters):
+            return None
+        return bind, peer
+
+    def has_pairing(self):
+        return all((self.pairing/name).is_file() for name in ("win.crt", "win.key", "mac.crt"))
+
+    def save_addresses(self, *, starting=False):
+        if self.active:
+            return None
+        if not self.offline:
+            self.identify(True)
+        pair = self.valid_addresses()
+        if pair is None:
+            self.view.edit("network")
+            self.show("error", "请填写两个不同的局域网 IPv4 地址。Mac 地址不能是本机地址。")
+            if not self.bind.get().strip():
+                self.local_pick.focus_set()
+            return None
+        bind, peer = pair
+        try:
+            save_layout(self.layout_path, {"bind": bind, "peer": peer,
+                        "automatic_local": self.automatic_local, "sharing": self.options.fields})
+        except OSError:
+            self.show("error", "无法保存连接设置。请检查本机文件权限后再试。")
+            return None
+        if not starting:
+            self.show("idle", "地址已保存在本机。连接时会核验配对身份。")
+            self.refresh_address_hint()
+        return pair
 
     def change_side(self,event=None):
         index=self.side_pick.current()
@@ -455,6 +371,7 @@ class UI:
             self.pairing=Path(d)
             self.custom_pairing=True
             self.update_path()
+            self.show("idle", "已选择配对目录。连接时会核验身份。" if self.has_pairing() else "所选目录缺少配对文件，请重新选择。")
 
     def set_running(self,yes):
         self.stopping=False
@@ -462,6 +379,8 @@ class UI:
         self.start.state(["disabled"] if yes else ["!disabled"])
         self.stop.state(["!disabled"] if yes else ["disabled"])
         self.pick.state(["disabled"] if yes else ["!disabled"])
+        self.default_path.state(["disabled"] if yes or not self.custom_pairing else ["!disabled"])
+        self.view.update_state()
         self.side_pick.state(["disabled","!readonly"] if yes else ["!disabled","readonly"])
         for entry in self.entries:
             entry.state(["disabled"] if yes else ["!disabled"])
@@ -478,25 +397,18 @@ class UI:
         if self.active:
             return
         if self.options.mode=="single" and not self.monitor:
+            self.view.go("devices")
+            self.calibrate.focus_set()
             self.show("error","请先校准显示器，确认从 Mac 和 Windows 能双向切回。")
             return
-        if not self.offline:
-            self.identify(True)
-        try:
-            bind,peer=map(office_ip,(self.bind.get().strip(),self.peer.get().strip()))
-            if bind==peer or any(peer==ip for ip,_ in self.adapters):
-                raise ValueError
-        except ValueError:
-            self.show("error","请填写两个不同的局域网 IPv4 地址，再启用共享。")
+        pair = self.save_addresses(starting=True)
+        if pair is None:
             return
-        try:
-            save_layout(self.layout_path,{"bind":bind,"peer":peer,"automatic_local":self.automatic_local,
-                                            "sharing":self.options.fields})
-        except OSError:
-            self.show("error","无法保存连接设置。请检查本机文件权限后再启用。")
-            return
-        paths=[self.pairing/f for f in ("win.crt","win.key","mac.crt")]
-        if not all(p.is_file() for p in paths):
+        bind, peer = pair
+        paths = [self.pairing/f for f in ("win.crt", "win.key", "mac.crt")]
+        if not self.has_pairing():
+            self.view.go("network")
+            self.pick.focus_set()
             self.show("error","未找到完整配对材料。请选择 Windows 端原有的配对目录。")
             return
         if self.offline:
@@ -528,7 +440,7 @@ class UI:
             self.stop.state(["disabled"])
             self.active.set()
         else:
-            self.show("paused","已停止共享；键鼠留在 Windows。可随时重新启用。")
+            self.show("paused","共享已停止。可随时重新启用。")
 
     def close(self):
         if self.display_dialog and self.display_dialog.busy:
@@ -542,7 +454,7 @@ class UI:
     def handle_status(self,message):
         if message.startswith("已停止"):
             if self.phase!="error":
-                self.show("paused","已停止共享；键鼠留在 Windows。可随时重新启用。")
+                self.show("paused","共享已停止。可随时重新启用。")
         elif self.stopping:
             return
         elif message.startswith("已加密连接"):
@@ -552,7 +464,7 @@ class UI:
         elif message.startswith("模式不符 · "):
             self.show("waiting",message)
         elif message.startswith(("共享提示 · ","显示器 · ")):
-            self.feature_note.configure(text=message.split(" · ",1)[-1],wraplength=290)
+            self.feature_note.configure(text=message.split(" · ",1)[-1],wraplength=self.view.px(275))
         elif message.startswith("心跳超时"):
             self.show("waiting","心跳超时，键鼠已收回。等待 Mac 重新连接。")
         elif "等待已配对的 Mac" in message:
@@ -574,7 +486,7 @@ class UI:
                 elif op=="done":
                     self.active=None
                     if self.phase not in ("error","paused"):
-                        self.show("paused","连接已结束；键鼠留在 Windows。")
+                        self.show("paused","连接已结束，键鼠已回到来源电脑。")
                     self.set_running(False)
                     if self.closing:
                         self.root.destroy()
@@ -684,11 +596,24 @@ class UI:
         assert reopened.side=="right" and reopened.side_pick.current()==1 and reopened.pairing==fixture_pairing
         assert (reopened.bind.get(),reopened.peer.get())==("192.168.50.10","192.168.50.20")
         self.root.update_idletasks()
-        min_w,min_h=self.root.minsize()
-        assert self.frame.winfo_reqwidth()<=min_w and self.frame.winfo_reqheight()<=min_h
         self.show_guide()
-        assert self.guide_window.title()=="dedge 设置引导"
-        self.guide_window.destroy()
+        assert self.view.page == "guide" and "配对" in self.view.steps[0].cget("text")
+        assert "Command + Shift + G" in self.view.steps[2].cget("text")
+        for key in ("network","sharing","devices","guide"):
+            self.view.links[key].invoke()
+            assert self.view.page == key and self.active is None
+        assert load_layout(self.layout_path)["guide_seen"] is True
+        reopened.view.go("network")
+        reopened.default_path.invoke()
+        assert not reopened.custom_pairing and reopened.pairing == reopened.default_pairing
+        assert load_layout(self.layout_path)["future"]=="keep"
+        reopened.peer.set(reopened.bind.get())
+        assert reopened.save_addresses() is None and reopened.phase=="error"
+        assert saved_pair(load_layout(self.layout_path))==("192.168.50.10","192.168.50.20")
+        reopened.peer.set("192.168.50.30")
+        reopened.view.save.invoke()
+        assert saved_pair(load_layout(self.layout_path))==("192.168.50.10","192.168.50.30")
+        assert reopened.active is None and reopened.phase=="idle"
         corrupt=self.layout_path.parent/"corrupt.json"
         corrupt.write_text("not json",encoding="utf-8")
         try:

@@ -1,0 +1,114 @@
+"""Windows-only UI checks with synthetic settings and no transport or real pairing."""
+import ctypes
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+
+@unittest.skipUnless(sys.platform == "win32", "Needs the Windows Tk runtime")
+class WindowChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+
+    def fixture(self, scale):
+        import tkinter as tk
+        from windows_gui import UI, save_layout
+        temp = tempfile.TemporaryDirectory(prefix="dedge-layout-")
+        self.addCleanup(temp.cleanup)
+        data = Path(temp.name)
+        layout = data/"layout.json"
+        save_layout(layout, {"bind": "192.168.50.10", "peer": "192.168.50.20",
+                             "side": "left", "unknown": "keep"})
+        root = tk.Tk()
+        root.withdraw()
+        def close():
+            for callback in root.tk.call("after", "info"):
+                root.after_cancel(callback)
+            root.destroy()
+        self.addCleanup(close)
+        root.tk.call("tk", "scaling", scale*96/72)
+        errors = []
+        root.report_callback_exception = lambda kind, value, tb: errors.append(value)
+        app = UI(root, layout, offline=True, pairing_path=data/"no-keys")
+        root.attributes("-alpha", 0)
+        root.deiconify()
+        root.update()
+        return app, errors
+
+    def check_size(self, scale):
+        a, errors = self.fixture(scale)
+        r, v = a.root, a.view
+        for size in [(760, 560), (690, 454), (868, 615)]:
+            r.geometry(f"{v.px(size[0])}x{v.px(size[1])}+0+0")
+            for key in v.pages:
+                v.links[key].invoke()
+                r.update()
+                page = v.pages[key]
+                self.assertTrue(page.winfo_ismapped())
+                self.assertEqual(sum(x.winfo_ismapped() for x in v.pages.values()), 1)
+                self.assertTrue(a.start.winfo_ismapped() and not a.stop.winfo_ismapped())
+                self.assertLessEqual(a.start.winfo_rooty()+a.start.winfo_height(), r.winfo_rooty()+r.winfo_height())
+                self.assertTrue(v.title.winfo_ismapped() and v.state.winfo_ismapped())
+                self.assertLess(v.title.winfo_rootx()+v.title.winfo_width(), v.state.winfo_rootx())
+                self.assertGreaterEqual(page.winfo_width()+1, page.winfo_reqwidth(),
+                    (scale, size, key, "width", page.winfo_width(), page.winfo_reqwidth()))
+                if page.winfo_reqheight() > v.viewport.winfo_height()+1:
+                    self.assertTrue(v.bar.winfo_ismapped())
+                if size == (760,560):
+                    print(scale, key, "body", page.winfo_width(), v.viewport.winfo_height(),
+                          "requested",page.winfo_reqwidth(),page.winfo_reqheight(),
+                          "scroll",v.bar.winfo_ismapped())
+        self.assertFalse(errors, errors)
+
+    def test_100(self): self.check_size(1)
+    def test_125(self): self.check_size(1.25)
+    def test_150(self): self.check_size(1.5)
+    def test_200(self): self.check_size(2)
+
+    def test_keyboard_and_recovery(self):
+        from windows_gui import load_layout, Options
+        a, errors = self.fixture(1.25)
+        r, v = a.root, a.view
+        a.show_guide()
+        self.assertEqual(v.page, "guide")
+        v.edit("network")
+        self.assertEqual(v.page, "network")
+        self.assertIn("guide_seen", load_layout(a.layout_path))
+        a.bind.set("192.168.50.10")
+        a.peer.set("192.168.50.10")
+        a.enable()
+        self.assertFalse(a.active)
+        self.assertEqual(a.phase, "error")
+        self.assertEqual(v.page, "network")
+        a.peer.set("192.168.50.20")
+        a.save_addresses()
+        self.assertEqual(a.phase, "idle")
+        v.go("sharing")
+        r.update()
+        a.sound.event_generate("<MouseWheel>", delta=-120)
+        r.update()
+        self.assertEqual(a.options.sound, "off")
+        self.assertEqual(a.sound.current(), 0)
+        a.clip_box.invoke()
+        a.file_box.invoke()
+        self.assertEqual(a.options, Options("windows", "dual", True, "off", True))
+        a.mode.current(2)
+        a.change_sharing()
+        self.assertTrue(a.file_box.instate(["disabled"]) and not a.options.files)
+        self.assertIn("不能越界", v.file_detail.cget("text"))
+        a.enable()
+        self.assertEqual(v.page, "devices")
+        self.assertEqual(a.phase, "error")
+        a.mode.current(1)
+        a.change_sharing()
+        a.show_guide()
+        self.assertIn("输入监控", v.steps[2].cget("text"))
+        self.assertEqual(load_layout(a.layout_path)["unknown"], "keep")
+        self.assertIsNone(a.active)
+        self.assertFalse(errors, errors)
+
+
+if __name__ == "__main__":
+    unittest.main()

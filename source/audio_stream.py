@@ -10,6 +10,46 @@ from share_channel import AUDIO_BYTES, Playout, SILENCE
 from share_streams import exact
 
 
+class StreamPlayout(Playout):
+    """Keep the normal two-block start. Absorb bursts after a timed delivery gap."""
+    NORMAL=.025
+    LIMIT=.080
+
+    def __init__(self,clock=time.perf_counter):
+        super().__init__(start=2,capacity=16,lifetime=self.NORMAL,clock=clock)
+        self.last_data=None
+        self.last_burst=None
+        self.gap=0.
+
+    def push(self,pcm):
+        if self.closed:
+            return
+        now=self.clock()
+        if self.last_data is not None and pcm!=SILENCE:
+            interval=now-self.last_data
+            if interval<.003 and .020<=self.gap<=.150:
+                # A delayed block immediately followed by more data, not a sparse stream.
+                self.lifetime=min(self.LIMIT,max(self.lifetime,self.gap+.010))
+                self.last_burst=now
+            self.gap=interval
+        else:
+            self.gap=0.
+        self.last_data=now if pcm!=SILENCE else None
+        if self.last_burst is not None and now-self.last_burst>=3.:
+            # Avoid cutting through speech just to reduce the reserve.
+            if (not self.queue or now-self.queue[0][0]<self.NORMAL or
+                    all(block==SILENCE for _,block in self.queue)):
+                self.lifetime=self.NORMAL
+                self.last_burst=None
+        super().push(pcm)
+
+    def catch_up(self):
+        super().catch_up()
+        self.lifetime=self.NORMAL
+        self.last_data=self.last_burst=None
+        self.gap=0.
+
+
 def send_audio(channel,reader,live):
     # Reading a native loopback device may block indefinitely when nothing is playing.
     # Its owner closes the pipe on stop. Emit silence without building up a backlog.
@@ -19,7 +59,7 @@ def send_audio(channel,reader,live):
         try:
             while not ended.is_set():
                 block=exact(reader,AUDIO_BYTES)
-                entry=(time.monotonic(),block)
+                entry=(time.perf_counter(),block)
                 while True:
                     try:
                         data.put_nowait(entry)
@@ -50,7 +90,7 @@ def send_audio(channel,reader,live):
                     channel.stream.settimeout(2)
             try:
                 stamp,block=data.get(timeout=.050)
-                if time.monotonic()-stamp>.020:
+                if time.perf_counter()-stamp>.020:
                     continue
             except queue.Empty:
                 block=SILENCE
@@ -66,7 +106,7 @@ def receive_audio(channel,write,live):
     The arrival clock is local. It bounds residence in our queue, not time
     already spent in transit or inside the audio device.
     """
-    output=Playout(start=2,capacity=5,lifetime=.025)
+    output=StreamPlayout()
     ended=threading.Event()
     mutex=threading.Lock()
     errors=[]
@@ -86,10 +126,10 @@ def receive_audio(channel,write,live):
     if not live():
         return
     reader.start()
-    tick=time.monotonic()
+    tick=time.perf_counter()
     try:
         while not ended.is_set() and live():
-            now=time.monotonic()
+            now=time.perf_counter()
             if now<tick:
                 time.sleep(min(.005,tick-now))
                 continue
@@ -103,7 +143,8 @@ def receive_audio(channel,write,live):
             # A blocked endpoint must not trigger a burst of missed playback ticks.
             tick+=.005
             if tick<now:
-                tick=now+.005
+                # A slightly late wakeup should not cost another whole 5 ms frame.
+                tick=now+(.005 if now-tick>=.005 else .0025)
         if errors and live():
             raise errors[0]
     finally:

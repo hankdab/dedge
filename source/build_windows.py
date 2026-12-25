@@ -67,8 +67,12 @@ def main():
     for program in helpers:
         run(str(program),"--self-test",isolated=True)
         bundled.extend(["--add-binary",f"{program}{os.pathsep}."])
+    from windows_art import write_icon
+    icon=work/"dedge.ico"
+    write_icon(icon)
     app="dedge-candidate"
-    run(sys.executable,"-B","-m","PyInstaller","--onedir","--windowed","--name",app,
+    run(sys.executable,"-B","-m","PyInstaller","--onedir","--windowed","--name",app,"--icon",str(icon),
+        "--version-file",str(source/"windows_version.txt"),
         "--distpath",str(work/"out"),"--workpath",str(work/"obj"),"--specpath",str(work),
         "--noupx",*bundled,str(source/"windows_gui.py"))
     folder=work/"out"/app

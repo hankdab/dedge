@@ -32,6 +32,51 @@ class PortTests(unittest.TestCase):
         self.assertIsNone(port.poll())
 
 
+class SelectionTests(unittest.TestCase):
+    def test_path_and_handle_clocks_are_not_interchangeable(self):
+        from types import SimpleNamespace
+        metadata=dict(st_dev=11,st_ino=22,st_size=33,st_mtime_ns=440,st_birthtime_ns=300)
+        path=SimpleNamespace(**metadata,st_ctime_ns=300)
+        handle=SimpleNamespace(**metadata,st_ctime_ns=440)
+        with patch("file_bridge.os.name","nt"):
+            self.assertEqual(Selection.identity(path),Selection.identity(handle))
+            handle.st_birthtime_ns+=1
+            self.assertNotEqual(Selection.identity(path),Selection.identity(handle))
+        with patch("file_bridge.os.name","posix"):
+            self.assertNotEqual(Selection.identity(path),Selection.identity(handle))
+
+    def test_delayed_write_is_not_a_replacement_and_selection_reads_no_data(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp).resolve()/"新建文件.bin"
+            with path.open("xb") as writer:
+                time.sleep(.025)
+                writer.write(b"old")
+            with patch.object(Selection,"open",side_effect=AssertionError("preflight is metadata only")):
+                selected=Selection.from_local(str(path))
+            with selected.verified_reader() as reader:
+                self.assertEqual(reader.read(),b"old")
+
+    def test_rewrite_cannot_hide_behind_restored_length_and_mtime(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp).resolve()/"original.bin"
+            path.write_bytes(b"old")
+            def change(data):
+                before=path.stat()
+                time.sleep(.025)
+                path.write_bytes(data)
+                os.utime(path,ns=(before.st_atime_ns,before.st_mtime_ns))
+            selected=Selection.from_local(str(path))
+            change(b"new")
+            with self.assertRaises(ValueError),selected.verified_reader():
+                self.fail("rewritten file was accepted")
+            selected=Selection.from_local(str(path))
+            with self.assertRaises(ValueError),selected.verified_reader() as reader:
+                self.assertEqual(reader.read(),b"new")
+                change(b"end")
+
+
 class DragTests(test_share_channel.PairFixture):
     def setUp(self):
         super().setUp()

@@ -54,7 +54,7 @@ def sharing_description(options):
 
 
 def server_session(sock, options, side, outgoing, state, stop, status, *,
-                   sink_factory=None, auxiliary=None, clock=time.monotonic):
+                   sink_factory=None, auxiliary=None, clock=time.perf_counter):
     session, reader = accept_options(sock, options, side)
     receiver = None
     if session.reverse:
@@ -131,7 +131,7 @@ def from_app(line, session):
     raise ValueError("Unexpected return")
 
 
-def client_session(sock,options,control,output,*,clock=time.monotonic):
+def client_session(sock,options,control,output,*,clock=time.perf_counter):
     session, reader, pending = request_options(sock,options)
     output(session.local_frame)
     last=clock()
