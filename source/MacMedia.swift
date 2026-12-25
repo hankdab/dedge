@@ -65,25 +65,46 @@ extension FileHandle {
     }
 }
 
-struct FeatureEndpoint {
-    // Never search the shell PATH or a project directory for an interpreter.
-    static var interpreter:URL? {
-        for path in ["/opt/homebrew/bin/python3","/usr/local/bin/python3",
-                     "/Library/Frameworks/Python.framework/Versions/Current/bin/python3"] {
-            if FileManager.default.isExecutableFile(atPath:path) {
-                return URL(fileURLWithPath:path)
-            }
-        }
-        return nil
+/// Every channel starts the same private runtime. Never search the host for Python.
+enum BundledRuntime {
+    enum Worker: String { case transport, media, check }
+
+    static func process(_ worker: Worker, _ args: [String] = []) -> Process? {
+        let contents = Bundle.main.bundleURL.resolvingSymlinksInPath()
+            .appendingPathComponent("Contents", isDirectory: true)
+        let helper = contents.appendingPathComponent("Helpers/dedge-runtime")
+        let files = ["Helpers/dedge-runtime", "Frameworks/libpython3.14.dylib",
+                     "Frameworks/libssl.3.dylib", "Frameworks/libcrypto.3.dylib",
+                     "Resources/python314.zip", "Resources/mac_transport.py", "Resources/mac_media.py",
+                     "Resources/mac_runtime_check.py"]
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: helper.path), files.allSatisfy({ path in
+            let file = contents.appendingPathComponent(path)
+            return file.resolvingSymlinksInPath().path == file.path && fm.isReadableFile(atPath: file.path)
+        }) else { return nil }
+        let child = Process()
+        child.executableURL = helper
+        child.arguments = [worker.rawValue] + args
+        child.currentDirectoryURL = contents.appendingPathComponent("Resources", isDirectory: true)
+        child.environment = ["HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory(),
+                             "LANG": "en_US.UTF-8", "PATH": ""]
+        return child
     }
-    let python:URL
-    let script:URL
+
+    static func check() -> Int32 {
+        guard let probe = process(.check) else { return 66 }
+        do { try probe.run() } catch { return 70 }
+        probe.waitUntilExit()
+        return probe.terminationStatus
+    }
+}
+
+struct FeatureEndpoint {
     let arguments:[String]
     let token:Data
 
     init?(arguments:[String],token:String) {
-        guard arguments.count==5,token.count==32,let python=Self.interpreter,
-              let script=Bundle.main.url(forResource:"mac_media",withExtension:"py") else {return nil}
+        guard arguments.count==5,token.count==32 else {return nil}
         var data=Data()
         var remaining=token[...]
         while !remaining.isEmpty {
@@ -93,14 +114,13 @@ struct FeatureEndpoint {
         }
         self.arguments=arguments
         self.token=data
-        self.script=script
-        self.python=python
     }
 
     func start(_ mode:String) throws -> FeaturePipe {
-        let process=Process(),out=Pipe(),input=Pipe()
-        process.executableURL=python
-        process.arguments=["-I","-S","-B","-u",script.path]+arguments+[mode]
+        guard let process=BundledRuntime.process(.media,arguments+[mode]) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let out=Pipe(),input=Pipe()
         process.standardError=FileHandle.nullDevice
         process.standardInput=input
         process.standardOutput=out

@@ -16,6 +16,8 @@ ROOT=Path(__file__).resolve().parents[1]
 SOURCE=ROOT/"source"
 sys.path.insert(0,str(SOURCE))
 import build_windows
+from build_mac_runtime import verify_package
+from check_mac_runtime import verify_application
 
 
 class BundleInputs(unittest.TestCase):
@@ -76,20 +78,35 @@ class BundleInputs(unittest.TestCase):
         self.assertIn("NSAudioCaptureUsageDescription",info)
         self.assertEqual([p.name for p in (contents/"MacOS").iterdir()],[info["CFBundleExecutable"]])
         resources=contents/"Resources"
-        self.assertEqual({p.name for p in resources.iterdir()},set(self.modules)|{"LICENSE","dedge.icns"})
+        self.assertEqual({p.name for p in resources.iterdir()},set(self.modules)|{
+            "LICENSE","dedge.icns","python314.zip","Runtime-Licenses.txt",
+            "mac_runtime_check.py","embedded_session.py"})
         self.assertEqual(info["CFBundleIconFile"],"dedge.icns")
         icon=(resources/info["CFBundleIconFile"]).read_bytes()
         self.assertGreater(len(icon),1024)
         self.assertEqual(icon[:4],b"icns")
         self.assertEqual(int.from_bytes(icon[4:8],"big"),len(icon))
-        self.assertEqual(info["CFBundleShortVersionString"],"0.4.1")
-        self.assertEqual(info["CFBundleVersion"],"41")
+        self.assertEqual(info["CFBundleShortVersionString"],"0.4.5")
+        self.assertEqual(info["CFBundleVersion"],"45")
         self.assertFalse(any(p.is_symlink() for p in contents.rglob("*")))
         for name in self.modules:
             self.assertEqual((resources/name).read_bytes(),(SOURCE/name).read_bytes())
         self.assertEqual((resources/"LICENSE").read_bytes(),(ROOT/"LICENSE").read_bytes())
-        self.isolated(resources)
-        subprocess.run(["/usr/bin/codesign","--verify","--strict",str(app)],check=True,timeout=15)
+        for item in ("mac_runtime_check.py","embedded_session.py"):
+            source=SOURCE if item.startswith("mac_") else ROOT/"verification"
+            self.assertEqual((resources/item).read_bytes(),(source/item).read_bytes())
+        subprocess.run(["/usr/bin/codesign","--verify","--deep","--strict","--all-architectures",
+                        str(app)],check=True,timeout=30)
+
+    def test_mac_rejects_unexpected_python_package(self):
+        package=self.work/"unexpected.pkg"
+        package.write_bytes(b"invalid")
+        with self.assertRaisesRegex(SystemExit, "SHA-256"):
+            verify_package(package)
+
+    @unittest.skipUnless(os.environ.get("DEDGE_CHECK_BUNDLE"),"requires isolated Mac bundle check")
+    def test_mac_isolated_runtime_after_relocation(self):
+        verify_application(Path(os.environ["DEDGE_CHECK_BUNDLE"]), self.work)
 
     def test_windows_build_helpers_and_machine_validation(self):
         def fake_link(args,**kwargs):

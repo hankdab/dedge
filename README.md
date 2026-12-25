@@ -5,7 +5,15 @@
 - **双屏穿越**。键鼠默认接在 Windows，Mac 默认在左侧。可以调换摆放方向。
 - **单屏切换**。两台电脑接到同一台显示器。用组合键切换信号和键鼠焦点，光标碰到边缘时留在当前画面。
 
-**Windows 0.4.4 · macOS 0.4.1**　修复了 Windows 鼠标在左缘停住的问题，并在进入 Mac 后复查 Windows 光标是否已隐藏。双机实测中多次往返都只显示一个光标。两端沿用协议 4，已安装 Mac 0.4.1 的用户只需更新 Windows 端。[查看实测范围](VERIFICATION.md#双机实测)
+**[Mac 0.4.5](https://github.com/hankdab/dedge/releases/download/v0.4.5/dedge-0.4.5-macOS-universal.dmg) · [Windows 0.4.4](https://github.com/hankdab/dedge/releases/download/v0.4.5/dedge-0.4.4-Windows-x64.msi)**　两端安装包都自带 Python。Mac 版支持 macOS 13 及以上的 Apple 芯片和 Intel 机型，打开 DMG 后将整个 dedge 拖入「应用程序」即可。启动时无需联网下载运行组件。已安装 Windows 0.4.4 的用户只需更新 Mac。
+
+[发布说明与校验值](https://github.com/hankdab/dedge/releases/tag/v0.4.5) · [安装与首次配对](INSTALL.txt) · [验证范围](VERIFICATION.md)
+
+Mac 应用采用本地完整性签名，尚未通过 Apple 公证。Windows 安装包没有 Authenticode 发布者签名。系统可能提示或阻止打开。请核对文件来源和 SHA-256，保留系统安全保护。
+
+两端继续使用协议 4，可沿用已有配对目录。首次使用仍需配对并在 Mac 授予相应权限。Windows 安装包内的旧版说明提到 Mac 需另装 Python，这条说明只适用于旧 Mac 版。
+
+Windows 0.4.4 修复了光标在左缘停住和进入 Mac 后偶尔留下双光标的问题。[双机实测](VERIFICATION.md#双机实测)用的是 Mac 0.4.1，Mac 0.4.5 已通过隔离运行及双向回环验证。
 
 首次连接时，本机地址自动识别，先填对端地址。多网卡时可手动选择。换网不会自动连接，原配对设置保留。[查看 Mac 换网示例](verification/native-network-change.png)
 
@@ -46,6 +54,25 @@ Windows 按 F1 重看引导，按 Esc 从引导回到设备布局。Alt + 1 至 
 
 三项内容共享均默认关闭，启用时需两端同意。协议 4 的图形界面与旧版协议 3 不能混用。支持范围、测量数据和仍需实机验证的项目见 [验证记录](VERIFICATION.md)。
 
+## 从源码构建 Mac 包
+
+以下步骤仅供开发者使用。运行发布页的应用无需安装构建工具。
+
+准备 macOS、Xcode、构建用 Python 3.10 以上。下载 [Python Software Foundation 的 3.14.11 通用安装包](https://www.python.org/ftp/python/3.14.11/python-3.14.11-macos11.pkg)，保留原文件即可。用绝对路径指定文件，或将其放在项目的 `dist/python-3.14.11-macos11.pkg`。
+
+```sh
+export DEDGE_PYTHON_PKG="$HOME/Downloads/python-3.14.11-macos11.pkg"
+OFFICEBRIDGE_OUT="$PWD/dist/mac-package" /bin/zsh source/package_mac.sh
+```
+
+输出目录必须是新目录。打包脚本会比对 [固定的 SHA-256](source/build_mac_runtime.py)，使用 `pkgutil --expand-full` 解包，提取标准库子集、原生扩展与 TLS 库，逐层签名后验证应用，生成本地签名的通用 DMG。构建过程不会运行安装器或更改系统 Python。正式签名暂存仍需为 `source/build_mac.sh` 指定 `DEDGE_BUILD_KIND=release-stage` 与 `DEDGE_SIGN_IDENTITY`，Apple 公证需单独完成。
+
+磁盘映像中的应用提供无界面自检。下面的命令不读取配对文件、不连接设备。请将路径换成要检查的应用。
+
+```sh
+"/Applications/dedge.app/Contents/MacOS/OfficeInputBridge" --runtime-self-test
+```
+
 ## 离线自检
 
 使用 Python 3.10 或更高版本及 OpenSSL 3。以下命令从项目根目录运行。按需将 `OFFICEBRIDGE_TEST_OPENSSL` 设为本机 OpenSSL 可执行文件。
@@ -54,7 +81,7 @@ Windows 按 F1 重看引导，按 Esc 从引导回到设备布局。Alt + 1 至 
 python3 -B verification/run_offline.py
 ```
 
-完整本地验证还需要 macOS、Xcode、Node.js、本机 Playwright、Chrome 和 MinGW-w64。没有交叉编译器时可单独运行其他检查。可用 `LOCAL_PLAYWRIGHT_MODULE` 与 `LOCAL_CHROME` 指定现有安装路径。
+完整本地验证还需按上面的步骤准备 Python 官方安装包，并使用 macOS、Xcode、Node.js、本机 Playwright、Chrome 和 MinGW-w64。没有交叉编译器时可单独运行其他检查。可用 `LOCAL_PLAYWRIGHT_MODULE` 与 `LOCAL_CHROME` 指定现有安装路径。
 
 ```sh
 python3 -B verification/run_offline.py --mac --web --large --windows-cross
@@ -62,7 +89,7 @@ python3 -B verification/run_offline.py --mac --web --large --windows-cross
 
 测试仅绑定本机回环地址，使用临时证书、生成的数据和项目内临时目录。`--mac` 构建离线预览，使用全新的专用粘贴板。`--large` 生成约 130 MiB 的临时样本。网页展示的 2.4 GB 是交互示例。
 
-- Mac 的离线组件验证包使用独立应用标识和预览限制。它会核对内置脚本、许可证与签名完整性，并在隔离 Python 进程内验证反向会话。正式版仍使用本机 Python 3，优先检查 Homebrew 和 Python.org 的标准安装位置。
+- Mac 的离线组件验证包使用独立应用标识和预览限制。它会核对内置脚本、许可、双架构和签名完整性，用应用内的运行环境验证正向、反向会话。验证包的回环入口不随正式包分发。
 - `--windows-cross` 只编译两个 Windows x64 原生助手。完整 Windows 包需在 Windows x64 上使用本地 Python 3.11 以上版本、Tk、Pillow 10 或更高版本、PyInstaller 和 MinGW-w64 运行 `python -B source/build_windows.py`。脚本在新的隔离目录构建并执行离线自检，不安装或启用共享。
 
 更多说明见 [验证与兼容性](VERIFICATION.md)。请勿上传实际配对文件、密钥、连接偏好、个人剪贴板内容或工作文件。
@@ -75,4 +102,4 @@ dedge 的键鼠和连接代码延续自 OfficeInputBridge。检查早期提交�
 
 ## 许可
 
-dedge 原创部分采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)，标识为 `LicenseRef-MITNC-1.0`。适用范围、排除条款与再分发要求见许可原文。第三方组件继续适用其各自许可，包括 [Magic UI 的 MIT 许可](preview/vendor/MagicUI-LICENSE.md)。
+dedge 原创部分采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)，标识为 `LicenseRef-MITNC-1.0`。适用范围、排除条款与再分发要求见许可原文。第三方组件继续适用其各自许可，包括 [Magic UI 的 MIT 许可](preview/vendor/MagicUI-LICENSE.md)。Mac 内置 Python 与 OpenSSL 的许可及致谢可在应用的 `Contents/Resources/Runtime-Licenses.txt` 中查看。

@@ -18,6 +18,13 @@ case "$kind" in
     identity='-'
     flags=(-D DEDGE_PREVIEW)
     ;;
+  portable)
+    appname='dedge.app'
+    label='dedge'
+    bundle='local.officeinputbridge.mac'
+    identity='-'
+    flags=()
+    ;;
   release-stage)
     appname='OfficeInputBridge.app'
     label='dedge'
@@ -30,7 +37,7 @@ case "$kind" in
     flags=()
     ;;
   *)
-    echo 'Unknown build kind; use preview, bundle-check or release-stage.' >&2
+    echo 'Unknown build kind; use preview, bundle-check, portable or release-stage.' >&2
     exit 2
     ;;
 esac
@@ -51,8 +58,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>dedge.icns</string>
 <key>CFBundleIdentifier</key><string>$bundle</string>
 <key>CFBundleExecutable</key><string>OfficeInputBridge</string>
-<key>CFBundleShortVersionString</key><string>0.4.1</string>
-<key>CFBundleVersion</key><string>41</string>
+<key>CFBundleShortVersionString</key><string>0.4.5</string>
+<key>CFBundleVersion</key><string>45</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAudioCaptureUsageDescription</key><string>仅在两端都选择 Mac 共享系统声音时传送播放中的音频，不使用麦克风。</string>
@@ -64,11 +71,36 @@ test ! -e "$iconset" && test ! -L "$iconset" || exit 1
 /usr/bin/xcrun swift MakeDedgeIcon.swift "$iconset"
 /usr/bin/iconutil --convert icns --output "$app/Contents/Resources/dedge.icns" "$iconset"
 cp ../LICENSE "$app/Contents/Resources/LICENSE"
-if test "$kind" = release-stage || test "$kind" = bundle-check; then
+if test "$kind" != preview; then
   cp bridge.py link_quality.py mac_transport.py session.py session_io.py role_lease.py reverse_input.py share_streams.py share_channel.py clipboard_image.py mac_media.py audio_stream.py file_bridge.py drop_batch.py "$app/Contents/Resources/"
+  cp mac_runtime_check.py "$app/Contents/Resources/"
+  runtime_flags=()
+  if test "$kind" = bundle-check; then
+    cp ../verification/embedded_session.py "$app/Contents/Resources/"
+    runtime_flags+=(--fixture)
+  fi
+  python3 -I -B build_mac_runtime.py "$app" --identity="$identity" "${runtime_flags[@]}"
 fi
-/usr/bin/xcrun swiftc -O "${flags[@]}" -swift-version 5 -framework AppKit -framework CoreGraphics MacApp.swift MacPermissionGuide.swift MacSource.swift MacPlan.swift MacAddress.swift MacClipboard.swift MacMedia.swift MacAudio.swift MacFileDrag.swift MacFileFeedback.swift MacFileSession.swift -o "$app/Contents/MacOS/OfficeInputBridge"
-/usr/bin/codesign --sign "$identity" --force --timestamp=none --identifier "$bundle" "$app"
-/usr/bin/codesign --verify --strict "$app"
+exe="$app/Contents/MacOS/OfficeInputBridge"
+sources=(MacApp.swift MacPermissionGuide.swift MacSource.swift MacPlan.swift MacAddress.swift MacClipboard.swift MacMedia.swift MacAudio.swift MacFileDrag.swift MacFileFeedback.swift MacFileSession.swift)
+compile=(/usr/bin/xcrun swiftc -O "${flags[@]}" -swift-version 5 -warnings-as-errors
+         -framework AppKit -framework CoreGraphics -file-prefix-map "$PWD=." -debug-prefix-map "$PWD=.")
+if [[ "$kind" = portable || "$kind" = release-stage ]]; then
+  slices=()
+  for arch in arm64 x86_64; do
+    slice="$out/$appname-$arch"
+    test ! -e "$slice" && test ! -L "$slice" || exit 1
+    "${compile[@]}" -target "$arch-apple-macos13.0" "${sources[@]}" -o "$slice"
+    slices+=("$slice")
+  done
+  /usr/bin/lipo -create "${slices[@]}" -output "$exe"
+else
+  "${compile[@]}" "${sources[@]}" -o "$exe"
+fi
+/usr/bin/codesign --sign "$identity" --force --options runtime --timestamp=none --identifier "$bundle" "$app"
+/usr/bin/codesign --verify --deep --strict --all-architectures "$app"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
-"$app/Contents/MacOS/OfficeInputBridge" --ui-self-test
+if test "$kind" != preview; then
+  "$exe" --runtime-self-test
+fi
+"$exe" --ui-self-test

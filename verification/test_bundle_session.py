@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shlex
 import socket
 import struct
 import subprocess
@@ -26,45 +27,9 @@ from test_reverse_input import Device
 from test_tls import LoopbackFixture
 from windows_media import optional_streams
 
-# Production entry points accept private LAN addresses only. This fixture owns its own
-# loopback socket, then uses the bundled workers after mutual TLS and exact pin verification.
-WORKER=r"""
-import socket,sys
-directory,kind,port,server,cert,key=sys.argv[1:]
-sys.path.insert(0,directory)
-import mac_transport,mac_media
-from bridge import tls_context,verify_peer,packet
-from session import Options
-from share_streams import exact,bound_client
-ctx=tls_context(False,server,cert,key)
-def output(event):
-    sys.stdout.buffer.write(packet(event))
-    sys.stdout.buffer.flush()
-with socket.create_connection(("127.0.0.1",int(port)),timeout=3) as raw:
-    raw.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
-    with ctx.wrap_socket(raw,server_hostname="127.0.0.1") as sock:
-        verify_peer(sock,server)
-        if kind=="input":
-            try:
-                mac_transport.client_session(sock,Options("mac","dual",True,"mac",True),
-                                             sys.stdin.buffer,output)
-            except (EOFError,ConnectionError):
-                pass
-        else:
-            token=exact(sys.stdin.buffer.read,16).hex()
-            channel=bound_client(sock,server,kind,token)
-            try:
-                mac_media.run(channel,sys.stdin.buffer,mac_media.Output())
-            except (EOFError,ConnectionError,OSError):
-                pass
-            finally:
-                channel.close()
-"""
-
-
 @unittest.skipUnless(os.environ.get("DEDGE_MAC_PROBE") and os.environ.get("DEDGE_CHECK_BUNDLE"),
                      "requires an offline bundle and a private AppKit pasteboard")
-class ReverseSession(LoopbackFixture):
+class BundledSessions(LoopbackFixture):
     def launch(self,args,**options):
         child=subprocess.Popen(args,cwd=self.root,stderr=subprocess.PIPE,bufsize=0,**options)
         def close():
@@ -80,10 +45,10 @@ class ReverseSession(LoopbackFixture):
         return child
 
     def worker(self,mode):
-        cmd=[sys.executable,"-I","-S","-B","-u","-c",WORKER,str(self.resources),
-             mode,str(self.address[1]),self.s[0],*self.c]
-        child=self.launch(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
-        if mode!="input":
+        cmd=[self.helper,"loopback",mode,str(self.address[1]),self.s[0],*self.c]
+        child=self.launch(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                          env={"PATH":"","HOME":str(self.root),"LANG":"en_US.UTF-8"})
+        if mode not in ("input","forward"):
             child.stdin.write(self.token)
         return child
 
@@ -100,18 +65,86 @@ class ReverseSession(LoopbackFixture):
             if time.monotonic()>end:self.fail("missing event in bundled session")
             time.sleep(.003)
 
-    def test_real_helpers_share_one_reverse_session_until_lock(self):
+    def setUp(self):
+        super().setUp()
         app=Path(os.environ["DEDGE_CHECK_BUNDLE"]).resolve()
         self.assertEqual(app.name,"dedge-bundle-check.app")
         self.assertTrue(app.is_relative_to((ROOT/"dist").resolve()))
-        self.resources=app/"Contents"/"Resources"
+        self.helper=app/"Contents"/"Helpers"/"dedge-runtime"
+        self.errors=[]
+
+    def test_windows_source_enters_returns_and_disconnects(self):
+        # Exercise the exact first-pair commands printed in the DMG. Never execute
+        # documentation as code. Only the disposable loopback addresses differ.
+        guide=(ROOT/"INSTALL.txt").read_text(encoding="utf8")
+        client='/usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 365 -subj "/CN=dedge-mac" -addext "extendedKeyUsage=clientAuth" -keyout mac.key -out mac.crt'
+        host='openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 365 -subj "/CN=dedge-windows" -addext "subjectAltName=IP:192.168.50.10" -addext "extendedKeyUsage=serverAuth" -keyout win.key -out win.crt'
+        self.assertIn(client,guide)
+        self.assertIn(host,guide)
+        server_command=shlex.split(host.replace("192.168.50.10","127.0.0.1"))
+        server_command[0]=os.environ.get("OFFICEBRIDGE_TEST_OPENSSL","openssl")
+        for command in (server_command,shlex.split(client)):
+            subprocess.run(command,cwd=self.root,umask=0o077,check=True,capture_output=True,timeout=10)
+        self.s=(str(self.root/"win.crt"),str(self.root/"win.key"))
+        self.c=(str(self.root/"mac.crt"),str(self.root/"mac.key"))
+        for item in self.s[0],self.c[0]:
+            def fingerprint(tool):
+                result=subprocess.check_output([tool,"x509","-in",item,"-noout","-fingerprint","-sha256"],
+                                               text=True,timeout=5)
+                return result.strip().split("=")[-1].upper()
+            actual=fingerprint("/usr/bin/openssl")
+            self.assertEqual(len(actual.split(":")),32)
+            self.assertEqual(actual,fingerprint(server_command[0]))
+        server=tls_context(True,self.c[0],*self.s)
+        state={"locked":False}
+        stop=threading.Event()
+        events=Queue()
+        logs=[]
+        def windows():
+            try:
+                conn,_=listener.accept()
+                with conn:
+                    conn.settimeout(4)
+                    with server.wrap_socket(conn,server_side=True) as sock:
+                        verify_peer(sock,self.c[0])
+                        self.assertEqual(sock.version(),"TLSv1.3")
+                        server_session(sock,Options(),"left",events,state,stop,logs.append)
+            except Exception as exc:
+                self.errors.append(exc)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1",0))
+            listener.listen(1)
+            listener.settimeout(4)
+            self.address=listener.getsockname()
+            owner=threading.Thread(target=windows,daemon=True)
+            owner.start()
+            try:
+                keys=self.worker("forward")
+                self.assertEqual(self.read(keys)[:8],["status","connected","left",*Options().fields])
+                self.wait_for(lambda:state.get("connected"))
+                events.push(["enter",5000])
+                self.assertEqual(self.read(keys),["enter",5000])
+                keys.stdin.write(b"back 6300\n")
+                self.wait_for(lambda:state.get("back_y")==6300)
+                self.assertEqual(self.read(keys)[0],"quality")
+                stop.set()
+                owner.join(4)
+                self.assertFalse(owner.is_alive())
+                self.assertFalse(state["connected"])
+                self.assertFalse(self.errors,self.errors)
+                self.assertEqual(keys.wait(timeout=3),0,keys.stderr.read(512))
+            finally:
+                stop.set()
+                owner.join(4)
+        print("Windows-source bundled session passed with synthetic enter, return, quality and disconnect.")
+
+    def test_real_helpers_share_one_reverse_session_until_lock(self):
         display=Device()
         config=SimpleNamespace(peer="127.0.0.1",peer_cert=self.c[0])
         plan=Options("mac","dual",True,"mac",True)
         server=tls_context(True,self.c[0],*self.s)
         stop=threading.Event()
         state={"locked":False}
-        self.errors=[]
         logs=[]
         drag=[]
         pcm=[]

@@ -271,7 +271,7 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private let leftName=NSTextField(labelWithString:"Windows")
     private let rightName=NSTextField(labelWithString:"Mac")
     private let layoutHint=NSTextField(wrappingLabelWithString:"屏幕左右位置由 Windows 端选择，连接后显示。")
-    private let versionLabel=NSTextField(labelWithString:"v0.4.1")
+    private let versionLabel=NSTextField(labelWithString:"v0.4.5")
     let start=NSButton(title:"连接到 Windows",target:nil,action:nil)
     let stop=NSButton(title:"断开连接",target:nil,action:nil)
     let access=NSButton(title:"设备控制和数据访问…",target:nil,action:nil)
@@ -471,7 +471,7 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let wordmark=text("dedge",size:32,weight:.semibold)
         let tagline=text("消除边界，一套键鼠，两台电脑",size:15)
         tagline.textColor = .secondaryLabelColor
-        versionLabel.stringValue=previewOnly ? "离线预览 · v0.4.1" : "v0.4.1"
+        versionLabel.stringValue=previewOnly ? "离线预览 · v0.4.5" : "v0.4.5"
         versionLabel.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
         versionLabel.textColor = .secondaryLabelColor
         let elastic=NSView();elastic.setContentHuggingPriority(.defaultLow,for:.horizontal)
@@ -771,18 +771,16 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         if previewOnly {show(.idle,"离线预览：地址格式有效，未读取配对材料和连接设备。");return}
         guard preferencesReadable else {show(.error,"请先检查本机连接设置。原文件未改动。");return}
         let keys=["mac.crt","mac.key","win.crt"].map{pairing.appendingPathComponent($0).path}
+        guard let proc=BundledRuntime.process(.transport,[h,b]+keys+[selection.argument]) else {
+            show(.error,"应用内置组件不完整，请从发布页重新下载并复制整个 dedge.app。");return
+        }
         guard keys.allSatisfy({FileManager.default.isReadableFile(atPath:$0)}) else {show(.error,"未找到完整配对材料，请选择包含 Mac 配对证书的目录。"); return}
         guard CGPreflightPostEventAccess() else {requestAccess();return}
         guard !selection.reverse || CGPreflightListenEventAccess() else {
             requestAccess()
             return
         }
-        guard let interpreter=FeatureEndpoint.interpreter,let helper=Bundle.main.url(forResource:"mac_transport",withExtension:"py") else {
-            show(.error,"请检查应用组件和本机 Python 3 环境。");return
-        }
-        let proc=Process(), tx=Pipe(), rx=Pipe()
-        proc.executableURL=interpreter
-        proc.arguments=["-I","-S","-B","-u",helper.path,h,b]+keys+[selection.argument]
+        let tx=Pipe(), rx=Pipe()
         proc.standardInput=tx;proc.standardOutput=rx;proc.standardError=FileHandle.nullDevice
         let id=UUID();session=id;buffer.removeAll();authenticated=false
         let fd=rx.fileHandleForReading
@@ -1156,6 +1154,9 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 @main enum DedgeEntry {
 @MainActor static func main() {
 signal(SIGPIPE,SIG_IGN)
+if CommandLine.arguments.dropFirst().elementsEqual(["--runtime-self-test"]) {
+    exit(BundledRuntime.check())
+}
 let app=NSApplication.shared
 app.setActivationPolicy(.regular)
 let args=CommandLine.arguments
