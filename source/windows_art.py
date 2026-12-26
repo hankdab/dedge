@@ -1,4 +1,7 @@
 """Original vector-like artwork for the Windows controls, drawn at the current DPI."""
+from functools import lru_cache
+from pathlib import Path
+import sys
 from PIL import Image, ImageDraw
 
 
@@ -31,18 +34,29 @@ class Paint:
         return self.canvas.resize(self.size, Image.Resampling.LANCZOS)
 
 
+def icon_path():
+    root = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+    return root / "assets" / "dedge.ico"
+
+
+@lru_cache(maxsize=1)
+def icon_frames():
+    with Image.open(icon_path()) as ico:
+        return {w: ico.ico.getimage((w, h)).convert("RGBA").copy()
+                for w, h in ico.ico.sizes() if w == h}
+
+
 def logo(size=64):
-    p = Paint(40, 40, size / 40)
-    p.box((0, 0, 40, 40), 11, "#2756D8")
-    p.box((6, 12, 20, 29), 3.2, "#B1CCFF")
-    p.box((18, 8, 33, 26), 3.2, "#FFFFFF")
-    p.box((15, 16, 22, 23), 1.5, "#2756D8")
-    p.polygon((19, 13, 25, 19.5, 19, 26), "#2756D8")
-    return p.image()
+    frames = icon_frames()
+    best = next((s for s in sorted(frames) if s >= size), max(frames))
+    if best == size:
+        return frames[best].copy()
+    return frames[best].resize((size, size), Image.Resampling.LANCZOS)
 
 
 def write_icon(path):
-    logo(256).save(path, format="ICO", sizes=[(k, k) for k in (16, 24, 32, 48, 64, 128, 256)])
+    with path.open("xb") as output:
+        output.write(icon_path().read_bytes())
 
 
 def glyph(name, color, scale):

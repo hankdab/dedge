@@ -2,14 +2,15 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>dedge · 双屏交互预览</title>
+<link rel="icon" href="../assets/dedge.ico" type="image/x-icon">
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#f2f4f8;color:#192236;font:15px system-ui;display:grid;place-items:start center;min-height:100vh}
 main{width:min(100vw,680px);padding:clamp(14px,4vw,24px);margin-top:clamp(0px,calc((100vh - 940px)/2),48px)}
 header,label,.desk,footer,.line{display:flex;justify-content:space-between;align-items:center}
-h1{font-size:26px;letter-spacing:-1px;margin:0}
+h1{display:flex;align-items:center;gap:10px;font-size:26px;letter-spacing:-1px;margin:0}
 small,p,output{color:#53627a;font-size:13px}
 section{background:white;border:1px solid #dce1eb;border-radius:18px;padding:0 18px;margin:18px 0}
 label{padding:14px 0;cursor:pointer;gap:12px}
@@ -94,7 +95,7 @@ nav button[aria-pressed=true]{background:white;color:#143e7a;box-shadow:0 1px 4p
 @media(max-width:480px){#panel{padding:18px 10px}#wiring{gap:10px}}
 </style>
 <main>
-<header><h1>dedge</h1><small>离线交互预览</small></header>
+<header><h1><img src="../assets/dedge.png" width="32" height="32" alt="">dedge</h1><small>离线交互预览</small></header>
 <nav aria-label="预览模式"><button id="dual" aria-pressed="true">双屏穿越</button><button id="single" aria-pressed="false">单屏切换</button></nav>
 <section>
 <label id="dragrow"><span>跨屏拖文件<small>从 Windows 拖到 Mac，松手后复制</small></span><input type="checkbox" role="switch" id="drag" autocomplete="off"></label>

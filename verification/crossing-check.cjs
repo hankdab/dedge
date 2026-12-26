@@ -14,6 +14,8 @@ const {chromium} = require(process.env.LOCAL_PLAYWRIGHT_MODULE || "playwright")
     p.on("pageerror",e=>errors.push(String(e)))
     await p.route(/^https?:/i,route=>{errors.push("network");return route.abort()})
     await p.goto(pathToFileURL(path.resolve(__dirname,"../preview/file-crossing.html")).href)
+    assert.equal(await p.locator("h1 img").evaluate(el => el.complete && el.naturalWidth === 256), true);
+    assert.equal(await p.locator('link[rel="icon"]').getAttribute("href"), "../assets/dedge.ico");
     const state=async name=>{
       assert.equal(await p.getAttribute(".desk","data-state"),name)
       assert.equal(await p.isVisible("#bubble"),["receiver","copy","pop"].includes(name))

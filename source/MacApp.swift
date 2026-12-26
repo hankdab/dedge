@@ -271,7 +271,8 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private let leftName=NSTextField(labelWithString:"Windows")
     private let rightName=NSTextField(labelWithString:"Mac")
     private let layoutHint=NSTextField(wrappingLabelWithString:"屏幕左右位置由 Windows 端选择，连接后显示。")
-    private let versionLabel=NSTextField(labelWithString:"v0.4.5")
+    private let versionLabel=NSTextField(labelWithString:"")
+    private let brandImage=NSImageView()
     let start=NSButton(title:"连接到 Windows",target:nil,action:nil)
     let stop=NSButton(title:"断开连接",target:nil,action:nil)
     let access=NSButton(title:"设备控制和数据访问…",target:nil,action:nil)
@@ -471,11 +472,24 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let wordmark=text("dedge",size:32,weight:.semibold)
         let tagline=text("消除边界，一套键鼠，两台电脑",size:15)
         tagline.textColor = .secondaryLabelColor
-        versionLabel.stringValue=previewOnly ? "离线预览 · v0.4.5" : "v0.4.5"
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.6"
+        versionLabel.stringValue=(previewOnly ? "离线预览 · " : "")+"v"+version
+        if let url=Bundle.main.url(forResource:"dedge",withExtension:"icns"),
+           let image=NSImage(contentsOf:url) {
+            brandImage.image=image
+            brandImage.imageScaling = .scaleProportionallyUpOrDown
+            brandImage.setAccessibilityElement(false)
+            if !captureOnly { NSApp.applicationIconImage=image }
+        }
+        NSLayoutConstraint.activate([
+            brandImage.widthAnchor.constraint(equalToConstant:64),
+            brandImage.heightAnchor.constraint(equalToConstant:64)
+        ])
         versionLabel.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
         versionLabel.textColor = .secondaryLabelColor
         let elastic=NSView();elastic.setContentHuggingPriority(.defaultLow,for:.horizontal)
-        let header=horizontal([vertical([wordmark,tagline],spacing:2),elastic,versionLabel],spacing:14)
+        let brand=horizontal([brandImage,vertical([wordmark,tagline],spacing:2)],spacing:7)
+        let header=horizontal([brand,elastic,versionLabel],spacing:14)
 
         stateTitle.font = .systemFont(ofSize:15,weight:.semibold)
         status.font = .systemFont(ofSize:13)
@@ -1148,6 +1162,11 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         read(Data(),id:eof)
         precondition(child==nil && stateTitle.stringValue=="连接未完成" && status.stringValue.contains("共享"))
         finish("已断开。")
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard brandImage.image?.isValid==true,brandImage.frame.width==64,brandImage.frame.height==64 else {
+            fputs("Offline icon check failed. Inspect the bundled ICNS and header layout.\n",stderr)
+            exit(2)
+        }
         print("AppKit GUI: offline controls, negotiated sides and mirrored return geometry OK. No network/input.")
     }
 }

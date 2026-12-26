@@ -17,6 +17,8 @@ version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$app/Contents
 image="$out/dedge-$version-macOS-universal.dmg"
 cp INSTALL.txt "$out/image/安装与配对.txt"
 ln -s /Applications "$out/image/Applications"
+cp assets/dedge.icns "$out/image/.VolumeIcon.icns"
+/usr/bin/SetFile -a C "$out/image"
 /usr/bin/hdiutil create -quiet -format UDZO -fs HFS+ -volname "dedge $version" \
   -srcfolder "$out/image" "$image"
 /usr/bin/hdiutil verify -quiet "$image"

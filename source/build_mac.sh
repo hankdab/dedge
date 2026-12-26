@@ -58,18 +58,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>dedge.icns</string>
 <key>CFBundleIdentifier</key><string>$bundle</string>
 <key>CFBundleExecutable</key><string>OfficeInputBridge</string>
-<key>CFBundleShortVersionString</key><string>0.4.5</string>
-<key>CFBundleVersion</key><string>45</string>
+<key>CFBundleShortVersionString</key><string>0.4.6</string>
+<key>CFBundleVersion</key><string>46</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAudioCaptureUsageDescription</key><string>仅在两端都选择 Mac 共享系统声音时传送播放中的音频，不使用麦克风。</string>
 <key>NSLocalNetworkUsageDescription</key><string>只连接已配对的 Windows 电脑，用于共享键鼠和两端明确开启的项目。</string>
 </dict></plist>
 PLIST
-iconset="$out/$appname.iconset"
-test ! -e "$iconset" && test ! -L "$iconset" || exit 1
-/usr/bin/xcrun swift MakeDedgeIcon.swift "$iconset"
-/usr/bin/iconutil --convert icns --output "$app/Contents/Resources/dedge.icns" "$iconset"
+cp ../assets/dedge.icns "$app/Contents/Resources/dedge.icns"
 cp ../LICENSE "$app/Contents/Resources/LICENSE"
 if test "$kind" != preview; then
   cp bridge.py link_quality.py mac_transport.py session.py session_io.py role_lease.py reverse_input.py share_streams.py share_channel.py clipboard_image.py mac_media.py audio_stream.py file_bridge.py drop_batch.py "$app/Contents/Resources/"

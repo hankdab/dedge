@@ -1,0 +1,45 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["release/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Check the compiler and install hash-pinned build tools
+        run: |
+          g++ -dumpmachine
+          if ((g++ -dumpmachine) -notmatch '^x86_64-w64-mingw32') { throw 'Expected MinGW-w64' }
+          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r source/windows-build-requirements.txt
+      - name: Test window icons, UI layouts and simulated handoffs
+        working-directory: source
+        run: python -B -m unittest -v test_windows_contact test_windows_cursor test_windows_pump test_windows_ui
+      - name: Build and check the per-user Windows MSI
+        run: python -B source/package_windows.py
+      - name: Verify upgrade, shortcuts, embedded resources and uninstall
+        run: python -B verification/check_windows_msi.py
+      - name: Save only the verified MSI
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: dedge-Windows-x64
+          path: dist/windows-package/*.msi
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

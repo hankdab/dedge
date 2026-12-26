@@ -1,6 +1,6 @@
 dedge · 消除边界
-Windows 0.4.4 x64  /  macOS 0.4.5 通用版
-源码 https://github.com/hankdab/dedge/tree/v0.4.5
+Windows 0.4.6 x64  /  macOS 0.4.6 通用版
+源码 https://github.com/hankdab/dedge/tree/v0.4.6
 
 安装与升级
 
@@ -8,7 +8,9 @@ Windows 0.4.4 x64  /  macOS 0.4.5 通用版
 
 Mac 需要 macOS 13 或以上，支持 Apple 芯片和 Intel。先断开共享、退出旧版，再打开磁盘映像，把整个 dedge.app 拖入「应用程序」。推出磁盘映像后，从「应用程序」启动。应用自带 Python 及所用模块，无需另装 Python、Homebrew 或 pip，也不会在首次启动时下载组件。
 
-Windows 需要 64 位 x64 系统。已安装 Windows 0.4.4 时无需重装。首次安装请运行 MSI，按提示安装到当前用户目录。Windows 端也自带 Python。Windows 0.4.4 自带说明中的 Mac Python 安装步骤只适用于旧 Mac 版本。
+Windows 需要 64 位 x64 系统。请先断开共享并退出旧版，运行 MSI 为当前用户安装。程序已内置 Python，安装时不会自动连接，也不会改动防火墙。安装后请从开始菜单或桌面的 dedge 快捷方式启动。
+
+两端都使用蓝紫色双屏与白色指针图标。若旧版固定入口仍显示原图标，请先核对当前运行版本，再从新安装的位置重新固定快捷方式。请勿删除原配对目录。
 
 已配对的两台电脑可以继续使用原配对目录，直接跳到「连接与返回」。两端继续使用协议 4。请勿同时运行新旧版本。更换 Mac 应用后，系统可能要求再次确认权限。
 

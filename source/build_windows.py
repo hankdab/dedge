@@ -70,9 +70,9 @@ def main():
     from windows_art import write_icon
     icon=work/"dedge.ico"
     write_icon(icon)
-    app="dedge-candidate"
+    app="dedge"
     run(sys.executable,"-B","-m","PyInstaller","--onedir","--windowed","--name",app,"--icon",str(icon),
-        "--version-file",str(source/"windows_version.txt"),
+        "--version-file",str(source/"windows_version.txt"),"--add-data",f"{icon}{os.pathsep}assets",
         "--distpath",str(work/"out"),"--workpath",str(work/"obj"),"--specpath",str(work),
         "--noupx",*bundled,str(source/"windows_gui.py"))
     folder=work/"out"/app
@@ -84,9 +84,13 @@ def main():
         if not match or match.read_bytes()!=program.read_bytes():
             raise RuntimeError("Bundled helper does not match the verified build")
         run(str(match),"--self-test",isolated=True)
+    if (folder/"_internal"/"assets"/"dedge.ico").read_bytes()!=icon.read_bytes():
+        raise RuntimeError("Packaged window icon differs from executable icon")
     check_ui([str(executable)],"packaged-ui")
+    shutil.copyfile(source.parent/"INSTALL.txt",folder/"INSTALL.txt")
     shutil.copyfile(source.parent/"LICENSE",folder/"LICENSE")
     print(f"Offline candidate available in {folder}. No deployment performed.")
+    return folder
 
 
 if __name__=="__main__":

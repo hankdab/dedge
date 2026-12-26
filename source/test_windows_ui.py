@@ -37,6 +37,20 @@ class WindowChecks(unittest.TestCase):
         root.update()
         return app, errors
 
+    def test_icons_for_window_and_title_bar(self):
+        import windows_art
+        app, errors = self.fixture(1)
+        self.assertEqual(app.view.theme.icon.width(), app.view.px(36))
+        self.assertTrue({16, 20, 24, 32, 40, 48, 64, 128, 256} <= windows_art.icon_frames().keys())
+        frame = ctypes.c_void_p(int(str(app.root.wm_frame()), 0))
+        user = ctypes.WinDLL("user32")
+        user.SendMessageW.restype = ctypes.c_void_p
+        user.GetClassLongPtrW.restype = ctypes.c_void_p
+        for kind, index in ((0, -34), (1, -14)):  # WM_GETICON, then class default.
+            icon = user.SendMessageW(frame, 0x007F, kind, 0) or user.GetClassLongPtrW(frame, index)
+            self.assertTrue(icon, f"Missing Windows icon {kind}")
+        self.assertFalse(errors)
+
     def check_size(self, scale):
         a, errors = self.fixture(scale)
         r, v = a.root, a.view

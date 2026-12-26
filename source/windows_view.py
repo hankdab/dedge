@@ -26,7 +26,13 @@ class Theme:
         self.scale = scale
         self.images = {}
         self.icon = self.image("logo", art.logo(self.px(36)))
-        root.iconphoto(True, self.icon)
+        if root.tk.call("tk", "windowingsystem") == "win32":
+            # The native .ico supplies independent small and large icons to Windows
+            # and establishes a default for every setup and confirmation window.
+            root.iconbitmap(default=str(art.icon_path()))
+            root.iconbitmap(str(art.icon_path()))
+        else:
+            root.iconphoto(True, self.icon)
         style = self.style = ttk.Style(root)
         style.theme_use("clam")
         font = (FONT, 10)
@@ -158,7 +164,7 @@ class Window:
             button.grid(row=i, column=0, sticky="ew", pady=p(3 if i != 4 else 8))
             self.links[key] = button
             root.bind(f"<Alt-Key-{i}>", lambda _, key=key: self.go(key))
-        ttk.Label(rail, text="dedge  0.4.4", style="Rail.TLabel").grid(row=6, sticky="w", padx=p(10))
+        ttk.Label(rail, text="dedge  0.4.6", style="Rail.TLabel").grid(row=6, sticky="w", padx=p(10))
         ttk.Frame(frame, width=1, style="Rail.TFrame").grid(row=0, column=1, sticky="ns")
         main = ttk.Frame(frame)
         main.grid(row=0, column=2, sticky="nswe")

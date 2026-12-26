@@ -17,6 +17,8 @@ const { chromium } = require(process.env.LOCAL_PLAYWRIGHT_MODULE || "playwright"
   const page=await context.newPage();
   const errors=[];page.on("pageerror",e=>errors.push(String(e)));
   await page.goto(url);
+  assert.equal(await page.locator("h1 img").evaluate(el => el.complete && el.naturalWidth === 256), true);
+  assert.equal(await page.locator('link[rel="icon"]').getAttribute("href"), "../assets/dedge.ico");
   assert.equal(await page.locator("h1").textContent(),"dedge");
   assert.equal(await page.locator("#status-title").textContent(),"未连接");
   assert.equal(await page.locator("#side").inputValue(),"left");
