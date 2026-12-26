@@ -18,8 +18,32 @@ image="$out/dedge-$version-macOS-universal.dmg"
 cp INSTALL.txt "$out/image/安装与配对.txt"
 ln -s /Applications "$out/image/Applications"
 cp assets/dedge.icns "$out/image/.VolumeIcon.icns"
-/usr/bin/SetFile -a C "$out/image"
-/usr/bin/hdiutil create -quiet -format UDZO -fs HFS+ -volname "dedge $version" \
-  -srcfolder "$out/image" "$image"
+# The Finder flag on a staging folder does not propagate to the HFS+ root.
+# Set it on the writable volume, then check the *compressed* image read-only.
+check_volume() {
+  local disk="$1" mode="$2" point="$out/mounted"
+  mkdir "$point"
+  /usr/bin/hdiutil attach -quiet -nobrowse -noautoopen "$mode" -mountpoint "$point" "$disk"
+  {
+    if [[ "$mode" == -readwrite ]]; then
+      /usr/bin/SetFile -a C "$point"
+    fi
+    [[ "$(/usr/bin/GetFileInfo -aC "$point")" == 1 ]]
+    cmp assets/dedge.icns "$point/.VolumeIcon.icns"
+    cmp assets/dedge.icns "$point/dedge.app/Contents/Resources/dedge.icns"
+    cmp INSTALL.txt "$point/安装与配对.txt"
+    [[ "$(readlink "$point/Applications")" == /Applications ]]
+    /usr/bin/codesign --verify --deep --strict --all-architectures "$point/dedge.app"
+  } always {
+    /usr/bin/hdiutil detach -quiet "$point"
+    if [[ -d "$point" ]]; then rmdir "$point"; fi
+  }
+}
+writable="$out/build/volume.dmg"
+/usr/bin/hdiutil create -quiet -format UDRW -fs HFS+ -volname "dedge $version" \
+  -srcfolder "$out/image" "$writable"
+check_volume "$writable" -readwrite
+/usr/bin/hdiutil convert -quiet "$writable" -format UDZO -o "$image"
 /usr/bin/hdiutil verify -quiet "$image"
+check_volume "$image" -readonly
 /usr/bin/shasum -a 256 "$image"

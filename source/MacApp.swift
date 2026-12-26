@@ -479,7 +479,10 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             brandImage.image=image
             brandImage.imageScaling = .scaleProportionallyUpOrDown
             brandImage.setAccessibilityElement(false)
-            if !captureOnly { NSApp.applicationIconImage=image }
+            // Let the Dock choose the native catalog variant when available.
+            if !captureOnly && Bundle.main.object(forInfoDictionaryKey:"CFBundleIconName")==nil {
+                NSApp.applicationIconImage=image
+            }
         }
         NSLayoutConstraint.activate([
             brandImage.widthAnchor.constraint(equalToConstant:64),

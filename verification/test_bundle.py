@@ -78,9 +78,18 @@ class BundleInputs(unittest.TestCase):
         self.assertIn("NSAudioCaptureUsageDescription",info)
         self.assertEqual([p.name for p in (contents/"MacOS").iterdir()],[info["CFBundleExecutable"]])
         resources=contents/"Resources"
-        self.assertEqual({p.name for p in resources.iterdir()},set(self.modules)|{
+        expected=set(self.modules)|{
             "LICENSE","dedge.icns","python314.zip","Runtime-Licenses.txt",
-            "mac_runtime_check.py","embedded_session.py"})
+            "mac_runtime_check.py","embedded_session.py"}
+        xcode=subprocess.run(["/usr/bin/xcodebuild","-version"],capture_output=True,text=True)
+        version=re.match(r"Xcode (\d+)",xcode.stdout)
+        if version and int(version.group(1))>=26:
+            self.assertEqual(info["CFBundleIconName"],"Dedge")
+            self.assertGreater((resources/"Assets.car").stat().st_size,1024)
+            expected.add("Assets.car")
+        else:
+            self.assertNotIn("CFBundleIconName",info)
+        self.assertEqual({p.name for p in resources.iterdir()},expected)
         self.assertEqual(info["CFBundleIconFile"],"dedge.icns")
         icon=(resources/info["CFBundleIconFile"]).read_bytes()
         self.assertEqual(icon,(ROOT/"assets/dedge.icns").read_bytes())

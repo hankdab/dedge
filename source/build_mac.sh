@@ -67,6 +67,22 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 cp ../assets/dedge.icns "$app/Contents/Resources/dedge.icns"
+# On macOS 26+ a flattened legacy icon can be inset on a second gray tile.
+# Keep the full ICNS for older systems and add an Icon Composer rendition.
+xcode_major=$(/usr/bin/xcodebuild -version 2>/dev/null | /usr/bin/awk '/^Xcode /{print int($2)}') || xcode_major=0
+if (( ${xcode_major:-0} >= 26 )); then
+  art="$out/$kind-icon-build"
+  mkdir "$art"
+  mkdir -p "$art/Dedge.icon/Assets" "$art/catalog"
+  cp ../assets/dedge-master.png "$art/Dedge.icon/Assets/"
+  cp ../assets/dedge-icon.json "$art/Dedge.icon/icon.json"
+  /usr/bin/xcrun actool "$art/Dedge.icon" --compile "$art/catalog" --platform macosx \
+    --minimum-deployment-target 13.0 --target-device mac --app-icon Dedge \
+    --output-partial-info-plist "$art/icons.plist" --output-format human-readable-text --warnings --errors
+  [[ "$(/usr/bin/plutil -extract CFBundleIconName raw "$art/icons.plist")" == Dedge ]]
+  /usr/bin/install -m 0644 "$art/catalog/Assets.car" "$app/Contents/Resources/Assets.car"
+  /usr/bin/plutil -insert CFBundleIconName -string Dedge "$app/Contents/Info.plist"
+fi
 cp ../LICENSE "$app/Contents/Resources/LICENSE"
 if test "$kind" != preview; then
   cp bridge.py link_quality.py mac_transport.py session.py session_io.py role_lease.py reverse_input.py share_streams.py share_channel.py clipboard_image.py mac_media.py audio_stream.py file_bridge.py drop_batch.py "$app/Contents/Resources/"

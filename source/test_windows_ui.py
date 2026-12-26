@@ -37,6 +37,47 @@ class WindowChecks(unittest.TestCase):
         root.update()
         return app, errors
 
+    def assert_window_art(self, handle, expected, kind):
+        # A nonzero WM_GETICON result can still be Tk's default icon. Read only
+        # the HICON's own color bitmap, never the desktop or the window surface.
+        from ctypes import wintypes as W
+        class IconInfo(ctypes.Structure):
+            _fields_ = [("icon", W.BOOL), ("x", W.DWORD), ("y", W.DWORD),
+                        ("mask", W.HBITMAP), ("color", W.HBITMAP)]
+        class Bitmap(ctypes.Structure):
+            _fields_ = [("kind", W.LONG), ("w", W.LONG), ("h", W.LONG), ("stride", W.LONG),
+                        ("planes", W.WORD), ("bits", W.WORD), ("ptr", ctypes.c_void_p)]
+        user = ctypes.WinDLL("user32")
+        gdi = ctypes.WinDLL("gdi32")
+        info = IconInfo()
+        self.assertTrue(user.GetIconInfo(W.HICON(handle), ctypes.byref(info)))
+        try:
+            self.assertTrue(info.icon and info.color)
+            bitmap = Bitmap()
+            raw = W.HBITMAP(info.color)
+            self.assertTrue(gdi.GetObjectW(raw, ctypes.sizeof(bitmap), ctypes.byref(bitmap)))
+            self.assertEqual(bitmap.w, bitmap.h)
+            self.assertIn(bitmap.w, expected)
+            self.assertEqual((bitmap.bits, bitmap.stride), (32, bitmap.w * 4))
+            data = ctypes.create_string_buffer(bitmap.stride * bitmap.h)
+            self.assertEqual(gdi.GetBitmapBits(raw, len(data), data), len(data))
+            # GetBitmapBits returns BGRA for this 32-bit DDB. Compare near-opaque
+            # pixels to avoid driver-specific differences at translucent edges.
+            rgba = expected[bitmap.w].convert("RGBA").tobytes()
+            offsets = [i for i in range(0, len(rgba), 4) if rgba[i+3] >= 250]
+            self.assertGreater(len(offsets), bitmap.w * bitmap.h // 2)
+            bgra = data.raw
+            # Some 32-bit icon handles are premultiplied. At alpha >= 250
+            # this can change a channel by at most five levels.
+            matches = sum(all(abs(bgra[i+c] - rgba[i+2-c]) <= 5 for c in range(3))
+                          for i in offsets)
+            self.assertGreater(matches / len(offsets), 0.98, (kind, bitmap.w, matches, len(offsets)))
+            print(f"Window icon {kind}: {bitmap.w}px, {matches}/{len(offsets)} near-opaque pixels match")
+        finally:
+            for item in (info.mask, info.color):
+                if item:
+                    gdi.DeleteObject(W.HBITMAP(item))
+
     def test_icons_for_window_and_title_bar(self):
         import windows_art
         app, errors = self.fixture(1)
@@ -49,6 +90,7 @@ class WindowChecks(unittest.TestCase):
         for kind, index in ((0, -34), (1, -14)):  # WM_GETICON, then class default.
             icon = user.SendMessageW(frame, 0x007F, kind, 0) or user.GetClassLongPtrW(frame, index)
             self.assertTrue(icon, f"Missing Windows icon {kind}")
+            self.assert_window_art(icon, windows_art.icon_frames(), kind)
         self.assertFalse(errors)
 
     def check_size(self, scale):
