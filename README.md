@@ -1,3 +1,5 @@
+<img src="assets/dedge.png" width="86" height="86" alt="dedge 蓝紫双屏与白色指针">
+
 # dedge · 消除边界
 
 一套键鼠，两台电脑。dedge 探索 Windows 与 macOS 之间的两种工作方式。
@@ -5,15 +7,22 @@
 - **双屏穿越**。键鼠默认接在 Windows，Mac 默认在左侧。可以调换摆放方向。
 - **单屏切换**。两台电脑接到同一台显示器。用组合键切换信号和键鼠焦点，光标碰到边缘时留在当前画面。
 
-**[Mac 0.4.5](https://github.com/hankdab/dedge/releases/download/v0.4.5/dedge-0.4.5-macOS-universal.dmg) · [Windows 0.4.4](https://github.com/hankdab/dedge/releases/download/v0.4.5/dedge-0.4.4-Windows-x64.msi)**　两端安装包都自带 Python。Mac 版支持 macOS 13 及以上的 Apple 芯片和 Intel 机型，打开 DMG 后将整个 dedge 拖入「应用程序」即可。启动时无需联网下载运行组件。已安装 Windows 0.4.4 的用户只需更新 Mac。
+## 下载 0.4.6
 
-[发布说明与校验值](https://github.com/hankdab/dedge/releases/tag/v0.4.5) · [安装与首次配对](INSTALL.txt) · [验证范围](VERIFICATION.md)
+| 系统 | 安装包 | 安装方式 |
+| --- | --- | --- |
+| Windows x64 | [下载 MSI](https://github.com/hankdab/dedge/releases/download/v0.4.6/dedge-0.4.6-Windows-x64.msi) | 退出旧版，双击安装，之后从桌面或开始菜单打开 |
+| macOS 13 及以上，Apple 芯片和 Intel | [下载通用 DMG](https://github.com/hankdab/dedge/releases/download/v0.4.6/dedge-0.4.6-macOS-universal.dmg) | 退出旧版，打开映像，将整个 dedge 拖入「应用程序」 |
+
+[发布说明](https://github.com/hankdab/dedge/releases/tag/v0.4.6) · [SHA-256 校验值](https://github.com/hankdab/dedge/releases/download/v0.4.6/SHA256SUMS.txt) · [安装与首次配对](INSTALL.txt) · [验证范围](VERIFICATION.md)
+
+两端共用蓝紫色双屏和白色指针图标。Windows 的桌面、开始菜单和窗口都使用新图标，窄屏或高缩放下会自动收紧导航。Mac 的应用、挂载磁盘和窗口也使用同一图案。[浅色窗口](verification/mac-046-light.png) · [深色窗口](verification/mac-046-dark.png)
+
+两个安装包都内置 Python。升级前请断开共享并退出两端程序。协议仍为 4，已配对的电脑可以继续使用原配对目录。旧的固定入口如果还显示原图标，请从新版位置重新固定。首次配对需要在 Windows 准备 OpenSSL 3，并按引导为 Mac 应用授权。
 
 Mac 应用采用本地完整性签名，尚未通过 Apple 公证。Windows 安装包没有 Authenticode 发布者签名。系统可能提示或阻止打开。请核对文件来源和 SHA-256，保留系统安全保护。
 
-两端继续使用协议 4，可沿用已有配对目录。首次使用仍需配对并在 Mac 授予相应权限。Windows 安装包内的旧版说明提到 Mac 需另装 Python，这条说明只适用于旧 Mac 版。
-
-Windows 0.4.4 修复了光标在左缘停住和进入 Mac 后偶尔留下双光标的问题。[双机实测](VERIFICATION.md#双机实测)用的是 Mac 0.4.1，Mac 0.4.5 已通过隔离运行及双向回环验证。
+0.4.6 通过本地离线测试和 Windows 隔离升级验证。最近一次[实体双机穿屏测试](VERIFICATION.md#双机实测)使用 Windows 0.4.4 和 Mac 0.4.1。
 
 首次连接时，本机地址自动识别，先填对端地址。多网卡时可手动选择。换网不会自动连接，原配对设置保留。[查看 Mac 换网示例](verification/native-network-change.png)
 
@@ -73,6 +82,25 @@ OFFICEBRIDGE_OUT="$PWD/dist/mac-package" /bin/zsh source/package_mac.sh
 "/Applications/dedge.app/Contents/MacOS/OfficeInputBridge" --runtime-self-test
 ```
 
+## 从源码构建 Windows 包
+
+Windows x64 需要 CPython 3.12 x64、Tk 和 MinGW-w64。确保 `g++ -dumpmachine` 返回 `x86_64-w64-mingw32`。在干净的项目目录和独立的 Python 环境中运行以下命令。
+
+```powershell
+python -m pip install --only-binary=:all: --require-hashes -r source/windows-build-requirements.txt
+python -B source/package_windows.py
+```
+
+脚本构建两个原生助手、应用和当前用户的 MSI，输出到新目录 `dist/windows-package`。本地构建不安装应用。[GitHub Actions](.github/workflows/windows.yml) 在临时 Windows 主机上测试旧版升级、快捷方式图标、安装后自检和卸载，只保存通过验证的 MSI。工作流仅有仓库读取权限，发布需单独进行。
+
+## 共用图标
+
+[透明原稿](assets/dedge-master.png) · [Windows ICO](assets/dedge.ico) · [macOS ICNS](assets/dedge.icns) · [网页 PNG](assets/dedge.png)
+
+应用构建默认使用仓库中的图标。在 Mac 上可运行 `/bin/zsh source/build_icons.sh dist/icons`，从同一张原稿生成 Windows 的 14 个尺寸、macOS 的 10 个标准与 Retina 图像以及网页预览。输出目录须为新目录。更换原稿时，将生成的 `dedge.ico`、`dedge.icns` 和 `dedge.png` 一并更新到 `assets/`。
+
+使用 Xcode 26 或更高版本时，Mac 构建脚本还会用原稿和 [Icon Composer 配置](assets/dedge-icon.json) 生成原生图标资源。旧系统继续使用 ICNS。打包时会临时挂载本次生成的映像，写入磁盘图标标记，再以只读方式复核成品并弹出。
+
 ## 离线自检
 
 使用 Python 3.10 或更高版本及 OpenSSL 3。以下命令从项目根目录运行。按需将 `OFFICEBRIDGE_TEST_OPENSSL` 设为本机 OpenSSL 可执行文件。
@@ -90,7 +118,7 @@ python3 -B verification/run_offline.py --mac --web --large --windows-cross
 测试仅绑定本机回环地址，使用临时证书、生成的数据和项目内临时目录。`--mac` 构建离线预览，使用全新的专用粘贴板。`--large` 生成约 130 MiB 的临时样本。网页展示的 2.4 GB 是交互示例。
 
 - Mac 的离线组件验证包使用独立应用标识和预览限制。它会核对内置脚本、许可、双架构和签名完整性，用应用内的运行环境验证正向、反向会话。验证包的回环入口不随正式包分发。
-- `--windows-cross` 只编译两个 Windows x64 原生助手。完整 Windows 包需在 Windows x64 上使用本地 Python 3.11 以上版本、Tk、Pillow 10 或更高版本、PyInstaller 和 MinGW-w64 运行 `python -B source/build_windows.py`。脚本在新的隔离目录构建并执行离线自检，不安装或启用共享。
+- `--windows-cross` 只编译两个 Windows x64 原生助手。完整安装包见[从源码构建 Windows 包](#从源码构建-windows-包)。
 
 更多说明见 [验证与兼容性](VERIFICATION.md)。请勿上传实际配对文件、密钥、连接偏好、个人剪贴板内容或工作文件。
 
