@@ -76,6 +76,21 @@ class WindowChecks(unittest.TestCase):
                           "scroll",v.bar.winfo_ismapped())
         self.assertFalse(errors, errors)
 
+    def test_compact_rail_on_narrow_display(self):
+        from unittest.mock import patch
+        with patch("windows_view.work_area", return_value=(0, 0, 520, 392)):
+            app, errors = self.fixture(1)
+        view = app.view
+        self.assertTrue(view.compact)
+        for key, page in view.pages.items():
+            view.links[key].invoke()
+            app.root.update()
+            self.assertEqual(view.page, key)
+            self.assertGreaterEqual(page.winfo_width()+1, page.winfo_reqwidth(), key)
+            self.assertLessEqual(app.start.winfo_rootx()+app.start.winfo_width(),
+                                 app.root.winfo_rootx()+app.root.winfo_width())
+        self.assertFalse(errors)
+
     def test_100(self): self.check_size(1)
     def test_125(self): self.check_size(1.25)
     def test_150(self): self.check_size(1.5)

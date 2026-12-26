@@ -152,25 +152,38 @@ class Window:
         frame.columnconfigure(2, weight=1)
         frame.rowconfigure(0, weight=1)
 
-        rail = ttk.Frame(frame, style="Rail.TFrame", padding=(p(14), p(23), p(14), p(16)))
+        left, top, aw, ah = work_area()
+        # Keep the user's font and DPI settings. Reclaim space from navigation
+        # when a short work area cannot accommodate the full two-column window.
+        compact = self.compact = aw < p(720)
+        if compact:
+            for style in ("Nav.TButton", "Active.TButton"):
+                self.theme.style.configure(style, anchor="center", padding=(p(4), p(4)))
+        margins = (6, 12, 6, 8) if compact else (14, 23, 14, 16)
+        rail = ttk.Frame(frame, style="Rail.TFrame", padding=tuple(map(p, margins)))
         rail.grid(row=0, column=0, sticky="nswe")
-        rail.columnconfigure(0, weight=1, minsize=p(144))
+        rail.columnconfigure(0, weight=1, minsize=p(56 if compact else 144))
         rail.rowconfigure(5, weight=1)
-        brand = ttk.Label(rail, text="  dedge", style="Brand.TLabel", image=self.theme.icon, compound="left")
-        brand.grid(row=0, column=0, sticky="w", padx=p(7), pady=(0, p(28)))
+        brand = ttk.Label(rail, text="" if compact else "  dedge", style="Brand.TLabel",
+                          image=self.theme.icon, compound="left")
+        brand.grid(row=0, column=0, sticky="" if compact else "w",
+                   padx=0 if compact else p(7), pady=(0, p(12 if compact else 28)))
         for i, (key, label) in enumerate(PAGES, start=1):
-            button = ttk.Button(rail, text="   " + label, image=self.images[key, "idle"],
-                                compound="left", style="Nav.TButton", command=lambda key=key: self.go(key))
-            button.grid(row=i, column=0, sticky="ew", pady=p(3 if i != 4 else 8))
+            caption = ("布局", "连接", "共享", "引导")[i-1] if compact else "   " + label
+            button = ttk.Button(rail, text=caption, image=self.images[key, "idle"],
+                                compound="top" if compact else "left", style="Nav.TButton",
+                                command=lambda key=key: self.go(key))
+            button.grid(row=i, column=0, sticky="ew", pady=p(2 if compact else (3 if i != 4 else 8)))
             self.links[key] = button
             root.bind(f"<Alt-Key-{i}>", lambda _, key=key: self.go(key))
-        ttk.Label(rail, text="dedge  0.4.6", style="Rail.TLabel").grid(row=6, sticky="w", padx=p(10))
+        version = ttk.Label(rail, text="0.4.6" if compact else "dedge  0.4.6", style="Rail.TLabel")
+        version.grid(row=6, sticky="" if compact else "w", padx=0 if compact else p(10))
         ttk.Frame(frame, width=1, style="Rail.TFrame").grid(row=0, column=1, sticky="ns")
         main = ttk.Frame(frame)
         main.grid(row=0, column=2, sticky="nswe")
         main.columnconfigure(0, weight=1)
         main.rowconfigure(1, weight=1)
-        inset = p(28)
+        inset = self.inset = p(14 if compact else 28)
         head = ttk.Frame(main)
         head.grid(row=0, sticky="ew", padx=inset, pady=(p(20), p(17)))
         head.columnconfigure(0, weight=1)
@@ -213,9 +226,8 @@ class Window:
         root.bind("<Escape>", lambda _: self.go("devices") if self.page == "guide" else None)
         root.bind("<Return>", self.activate_button, add="+")
         root.update_idletasks()
-        left, top, aw, ah = work_area()
-        w = min(p(760), aw - p(30))
-        h = min(p(560), ah - p(52))
+        w = min(p(760), aw - p(16 if compact else 30))
+        h = min(p(560), ah - p(42 if compact else 52))
         root.minsize(min(p(690), w), min(p(454), h))
         root.geometry(f"{w}x{h}+{max(0, left + (aw-w)//2)}+{max(0, top + (ah-h-p(36))//2)}")
 
@@ -226,7 +238,7 @@ class Window:
 
     def device_page(self, sides, modes):
         a, p, page = self.app, self.px, self.pages["devices"]
-        a.diagram = tk.Canvas(page, width=p(380), height=p(166), bg=WHITE, bd=0,
+        a.diagram = tk.Canvas(page, width=p(315 if self.compact else 380), height=p(166), bg=WHITE, bd=0,
                               highlightthickness=0, takefocus=False)
         a.diagram.grid(row=0, sticky="ew")
         a.diagram.bind("<Configure>", lambda _: a.draw_diagram())
@@ -236,7 +248,7 @@ class Window:
         controls = ttk.Frame(page)
         controls.grid(row=2, sticky="ew")
         controls.columnconfigure(1, weight=1)
-        controls.columnconfigure(0, minsize=p(126))
+        controls.columnconfigure(0, minsize=p(104 if self.compact else 126))
         ttk.Label(controls, text="共享模式", style="Heavy.TLabel").grid(row=0, column=0, sticky="w")
         a.mode = ttk.Combobox(controls, values=modes, width=20, font=(FONT, 10), state="readonly")
         a.mode.grid(row=0, column=1, sticky="ew")
@@ -346,7 +358,7 @@ class Window:
         footer.columnconfigure(0, weight=1)
         a.escape = ttk.Label(footer, style="Heavy.TLabel")
         a.escape.grid(row=0, column=0, sticky="w")
-        a.feature_note = ttk.Label(footer, style="Note.TLabel", wraplength=p(277))
+        a.feature_note = ttk.Label(footer, style="Note.TLabel", wraplength=p(196 if self.compact else 277))
         a.feature_note.grid(row=1, column=0, sticky="w", pady=(p(3), 0))
         a.start = ttk.Button(footer, text="启用键鼠共享", style="Primary.TButton", command=a.enable)
         a.stop = ttk.Button(footer, text="停止共享", style="Stop.TButton", command=a.disable)
@@ -443,12 +455,12 @@ class Window:
         if w < 12:
             return
         self.viewport.itemconfigure(self.frame_id, width=w)
-        width = max(150, w - self.px(58))
+        width = max(150, w - 2 * self.inset - self.px(4))
         for label in (self.app.status_view, self.app.hint_view, self.services, self.file_detail,
                       self.audio_note, *self.steps):
             wrap = width
             if label in self.steps:
-                wrap -= self.px(128 if label in self.steps[:2] else 32)
+                wrap = max(80, width - self.px(132 if label in self.steps[:2] else 40))
             if int(float(str(label.cget("wraplength")))) != wrap:
                 label.configure(wraplength=wrap)
         self.layout()
