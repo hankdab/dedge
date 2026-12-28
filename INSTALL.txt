@@ -1,6 +1,8 @@
 dedge · 消除边界
-Windows 0.4.6 x64  /  macOS 0.4.6 通用版
-源码 https://github.com/hankdab/dedge/tree/v0.4.6
+源码版本　Windows 0.4.6 x64  /  macOS 0.4.9 通用版
+源码 https://github.com/hankdab/dedge/tree/a86aa3901f7f607613a1c4fb00cdda8e6e5147cd
+
+Mac 0.4.9 的文件接收和返回指针改动待双机实测。公开下载的两端安装包仍为 0.4.6。
 
 安装与升级
 

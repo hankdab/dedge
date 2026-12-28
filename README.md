@@ -7,6 +7,8 @@
 - **双屏穿越**。键鼠默认接在 Windows，Mac 默认在左侧。可以调换摆放方向。
 - **单屏切换**。两台电脑接到同一台显示器。用组合键切换信号和键鼠焦点，光标碰到边缘时留在当前画面。
 
+> **源码进度**　Mac 0.4.9 修复了拖文件时接收端迟迟未就绪的问题，并调整了返回 Windows 后的指针显隐。Windows 端保持 0.4.6。两项改动已通过离线检查，仍待[实体双机验收](VERIFICATION.md#仍需实体双机验收)。下方 0.4.6 安装包尚未包含这些改动。
+
 ## 下载 0.4.6
 
 | 系统 | 安装包 | 安装方式 |
@@ -14,7 +16,7 @@
 | Windows x64 | [下载 MSI](https://github.com/hankdab/dedge/releases/download/v0.4.6/dedge-0.4.6-Windows-x64.msi) | 退出旧版，双击安装，之后从桌面或开始菜单打开 |
 | macOS 13 及以上，Apple 芯片和 Intel | [下载通用 DMG](https://github.com/hankdab/dedge/releases/download/v0.4.6/dedge-0.4.6-macOS-universal.dmg) | 退出旧版，打开映像，将整个 dedge 拖入「应用程序」 |
 
-[发布说明](https://github.com/hankdab/dedge/releases/tag/v0.4.6) · [SHA-256 校验值](https://github.com/hankdab/dedge/releases/download/v0.4.6/SHA256SUMS.txt) · [安装与首次配对](INSTALL.txt) · [验证范围](VERIFICATION.md)
+[发布说明](https://github.com/hankdab/dedge/releases/tag/v0.4.6) · [SHA-256 校验值](https://github.com/hankdab/dedge/releases/download/v0.4.6/SHA256SUMS.txt) · [安装与首次配对](https://github.com/hankdab/dedge/blob/v0.4.6/INSTALL.txt) · [验证范围](VERIFICATION.md)
 
 两端共用蓝紫色双屏和白色指针图标。Windows 的桌面、开始菜单和窗口都使用新图标，窄屏或高缩放下会自动收紧导航。Mac 的应用、挂载磁盘和窗口也使用同一图案。[浅色窗口](verification/mac-046-light.png) · [深色窗口](verification/mac-046-dark.png)
 
@@ -22,7 +24,7 @@
 
 Mac 应用采用本地完整性签名，尚未通过 Apple 公证。Windows 安装包没有 Authenticode 发布者签名。系统可能提示或阻止打开。请核对文件来源和 SHA-256，保留系统安全保护。
 
-0.4.6 通过本地离线测试和 Windows 隔离升级验证。最近一次[实体双机穿屏测试](VERIFICATION.md#双机实测)使用 Windows 0.4.4 和 Mac 0.4.1。
+0.4.6 通过本地离线测试和 Windows 隔离升级验证。[早期双机实测记录](VERIFICATION.md#双机实测)覆盖 Windows 0.4.4 和 Mac 0.4.1。
 
 首次连接时，本机地址自动识别，先填对端地址。多网卡时可手动选择。换网不会自动连接，原配对设置保留。[查看 Mac 换网示例](verification/native-network-change.png)
 
