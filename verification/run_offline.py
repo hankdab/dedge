@@ -43,12 +43,14 @@ def main():
             run("/bin/zsh","source/build_mac.sh")
             env["DEDGE_CHECK_BUNDLE"]=str(work/"dedge-bundle-check.app")
             for implementation, check in [("MacClipboard", "PrivateBoardChecks"),
-                                          ("MacFileDrag", "DragChecks")]:
+                                          ("MacFileDrag", "DragChecks"),
+                                          ("MacReturnCursor", "ReturnCursorChecks")]:
                 run("/usr/bin/xcrun", "swiftc", "-O", "-swift-version", "5", "-framework", "AppKit",
                     f"source/{implementation}.swift", *(["source/MacMedia.swift"] if implementation=="MacClipboard" else []),
                     f"verification/{check}.swift", "-o", work/check)
             env["DEDGE_MAC_PROBE"] = str(work/"PrivateBoardChecks")
             run(work/"DragChecks")
+            run(work/"ReturnCursorChecks")
             run("/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-warnings-as-errors",
                 "source/MacClipboard.swift","source/MacMedia.swift","source/MacAudio.swift",
                 "verification/AudioCheck.swift", "-o", work/"AudioCheck")

@@ -58,8 +58,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>dedge.icns</string>
 <key>CFBundleIdentifier</key><string>$bundle</string>
 <key>CFBundleExecutable</key><string>OfficeInputBridge</string>
-<key>CFBundleShortVersionString</key><string>0.4.6</string>
-<key>CFBundleVersion</key><string>46</string>
+<key>CFBundleShortVersionString</key><string>0.4.7</string>
+<key>CFBundleVersion</key><string>47</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAudioCaptureUsageDescription</key><string>仅在两端都选择 Mac 共享系统声音时传送播放中的音频，不使用麦克风。</string>
@@ -95,7 +95,7 @@ if test "$kind" != preview; then
   python3 -I -B build_mac_runtime.py "$app" --identity="$identity" "${runtime_flags[@]}"
 fi
 exe="$app/Contents/MacOS/OfficeInputBridge"
-sources=(MacApp.swift MacPermissionGuide.swift MacSource.swift MacPlan.swift MacAddress.swift MacClipboard.swift MacMedia.swift MacAudio.swift MacFileDrag.swift MacFileFeedback.swift MacFileSession.swift)
+sources=(MacApp.swift MacReturnCursor.swift MacPermissionGuide.swift MacSource.swift MacPlan.swift MacAddress.swift MacClipboard.swift MacMedia.swift MacAudio.swift MacFileDrag.swift MacFileFeedback.swift MacFileSession.swift)
 compile=(/usr/bin/xcrun swiftc -O "${flags[@]}" -swift-version 5 -warnings-as-errors
          -framework AppKit -framework CoreGraphics -file-prefix-map "$PWD=." -debug-prefix-map "$PWD=.")
 if [[ "$kind" = portable || "$kind" = release-stage ]]; then

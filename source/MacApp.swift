@@ -25,11 +25,14 @@ final class InputSink {
         56:.maskShift,60:.maskShift,59:.maskControl,62:.maskControl,58:.maskAlternate,61:.maskAlternate,55:.maskCommand,54:.maskCommand]
     private let singleScreen: Bool
     private let displayBounds: () -> CGRect
+    private let returnCursor: MacReturnCursor?
     private let postEvent: (CGEvent) -> Void
     init(singleScreen:Bool = false, displayBounds:@escaping ()->CGRect = {CGDisplayBounds(CGMainDisplayID())},
+         returnCursor:MacReturnCursor? = nil,
          postEvent:@escaping (CGEvent)->Void = {$0.post(tap:.cghidEventTap)}) {
         self.singleScreen=singleScreen
         self.displayBounds=displayBounds
+        self.returnCursor=singleScreen ? nil : returnCursor
         self.postEvent=postEvent
     }
     private var bounds:CGRect = .zero
@@ -42,7 +45,13 @@ final class InputSink {
     private var now:Double { ProcessInfo.processInfo.systemUptime }
     private var flags:CGEventFlags { keys.reduce(CGEventFlags()) {$0.union(Self.mods[$1] ?? [])} }
 
+    private func returnToWindows() {
+        guard active else { return }
+        release()
+        returnCursor?.park()
+    }
     func release() {
+        returnCursor?.restore()
         for button in buttons.sorted() { mouseButton(button,false) }
         for key in keys.sorted() { keyEvent(key,false) }
         active=false; click.removeAll(); scrollX=0; scrollY=0
@@ -84,7 +93,7 @@ final class InputSink {
             loc=CGPoint(x:singleScreen ? bounds.midX : side.startX(bounds),y:bounds.minY+(bounds.height-1)*CGFloat(v)/10000)
             active=true; edge=ReturnMotion(); mouse(.mouseMoved); return nil
         }
-        if op=="leave" { release(); return nil }
+        if op=="leave" { returnToWindows(); return nil }
         guard active else {return nil}
         switch op {
         case "move":
@@ -97,7 +106,7 @@ final class InputSink {
                 // Post the true clamped edge before reporting handoff. A packet
                 // that overshoots must not leave the last Mac event inland.
                 mouse(.mouseMoved)
-                release()
+                returnToWindows()
                 return point
             }
             if let b=buttons.min() {mouse([.leftMouseDragged,.rightMouseDragged,.otherMouseDragged][b],b)}
@@ -472,7 +481,7 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let wordmark=text("dedge",size:32,weight:.semibold)
         let tagline=text("消除边界，一套键鼠，两台电脑",size:15)
         tagline.textColor = .secondaryLabelColor
-        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.6"
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.7"
         versionLabel.stringValue=(previewOnly ? "离线预览 · " : "")+"v"+version
         if let url=Bundle.main.url(forResource:"dedge",withExtension:"icns"),
            let image=NSImage(contentsOf:url) {
@@ -899,7 +908,9 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                     finish("本次连接信息已过期，请重新连接。",state:.error)
                     return
                 }
-                input=InputSink(singleScreen:plan.single)
+                input.release()
+                let hideOnReturn = !previewOnly && !plan.reverse && !plan.single
+                input=InputSink(singleScreen:plan.single,returnCursor:hideOnReturn ? .live() : nil)
                 input.side=side
                 guard !plan.reverse || armSource(side,id:id) else {
                     finish("无法启用 Mac 键鼠，请检查输入监控和设备控制权限。",state:.permission)
@@ -1103,17 +1114,39 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             precondition(edge.observe(b-CGFloat(sign),dx:-sign,display:display,side:side,permitted:true))
             var emitted:[CGPoint]=[]
             // The real InputSink path, with an isolated synthetic display and no event posting.
-            let sink=InputSink(displayBounds:{display},postEvent:{emitted.append($0.location)})
+            var visibility:[Bool]=[]
+            var pending:[()->Void]=[]
+            let cursor=MacReturnCursor(hiddenUntilMove:{visibility.append($0)},activity:{0},
+                                       schedule:{pending.append($0)})
+            let sink=InputSink(displayBounds:{display},returnCursor:cursor,postEvent:{emitted.append($0.location)})
+            _=sink.apply(["leave"])
+            precondition(visibility.isEmpty)
             sink.side=side
             precondition(sink.apply(["enter",5000])==nil)
             precondition(sink.apply(["move",5*sign,20])==nil)
             let landed=sink.apply(["move",-12*sign,10])
             precondition(landed==6003 && emitted.count==3 && emitted.last?.x==b &&
                          abs((emitted.last?.y ?? -1)-179.5)<0.01)
+            precondition(visibility==[true] && pending.count==1)
+            _=sink.apply(["leave"])
+            _=sink.apply(["move",4*sign,0])
+            precondition(visibility==[true] && emitted.count==3)
+            _=sink.apply(["enter",5000])
+            pending.removeFirst()()
+            precondition(visibility==[true,false] && emitted.count==4)
+            _=sink.apply(["move",100*sign,0])
+            _=sink.apply(["leave"]) // F12 away from the edge does not move the pointer.
+            precondition(visibility==[true,false,true] && emitted.count==5)
+            sink.release() // disconnect before the deferred action fires
+            pending.removeFirst()()
+            precondition(visibility==[true,false,true,false] && pending.isEmpty)
         }
         // In single-screen mode even repeated overshoot stays on the chosen display.
         var pinned:[CGPoint]=[]
-        let fixed=InputSink(singleScreen:true,displayBounds:{display},postEvent:{pinned.append($0.location)})
+        let unused=MacReturnCursor(hiddenUntilMove:{_ in preconditionFailure()},
+                                   activity:{preconditionFailure()},schedule:{_ in preconditionFailure()})
+        let fixed=InputSink(singleScreen:true,displayBounds:{display},returnCursor:unused,
+                            postEvent:{pinned.append($0.location)})
         for side in [ScreenSide.left, .right] {
             fixed.side=side
             _=fixed.apply(["enter",5000])
@@ -1122,6 +1155,7 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 precondition(fixed.apply(["move",dx,0])==nil)
                 precondition(pinned.last?.x == (dx < 0 ? display.minX : display.maxX-1))
             }
+            _=fixed.apply(["leave"])
             fixed.release()
         }
         // Test the actual app-side layout exchange parser with a local mock status frame only.
