@@ -16,8 +16,9 @@ with socket.create_connection(("127.0.0.1",int(port)),timeout=3) as raw:
     raw.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
     with ctx.wrap_socket(raw,server_hostname="127.0.0.1") as sock:
         verify_peer(sock,server)
-        if kind in ("input","forward"):
+        if kind in ("input","forward","forward-files"):
             plan=Options() if kind=="forward" else Options("mac","dual",True,"mac",True)
+            if kind=="forward-files":plan=Options(files=True)
             try:
                 mac_transport.client_session(sock,plan,
                                              sys.stdin.buffer,output)

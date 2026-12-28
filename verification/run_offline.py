@@ -59,6 +59,10 @@ def main():
                 "source/MacPlan.swift","source/MacClipboard.swift","source/MacMedia.swift","source/MacFileDrag.swift",
                 "source/MacFileFeedback.swift","source/MacFileSession.swift","verification/HaloCheck.swift","-o",work/"HaloCheck")
             run(work/"HaloCheck",work/"halo.png")
+            run("/usr/bin/xcrun","swiftc","-O","-swift-version","5","-D","DEDGE_PREVIEW","-warnings-as-errors",
+                "source/MacPlan.swift","source/MacFileDrag.swift","source/MacFileFeedback.swift",
+                "source/MacFileSession.swift","verification/FileSessionCheck.swift","-o",work/"FileSessionCheck")
+            run(work/"FileSessionCheck")
             run("/usr/bin/xcrun","clang++","-std=c++17","-Wall","-Wextra","-Werror","source/WindowsAudio.cpp","-o",work/"PCMCheck")
             run(work/"PCMCheck")
         if args.windows_cross:

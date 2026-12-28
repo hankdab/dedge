@@ -38,6 +38,8 @@ final class InputSink {
     private var bounds:CGRect = .zero
     private var loc:CGPoint = .zero
     private var active = false
+    private var filePointer = false
+    var targetChanged: ((Bool) -> Void)?
     private var edge = ReturnMotion()
     private var keys = Set<CGKeyCode>(), buttons = Set<Int>()
     private var click:[Int:(Double,CGPoint,Int)] = [:]
@@ -49,9 +51,19 @@ final class InputSink {
         guard active else { return }
         release()
         returnCursor?.park()
+        targetChanged?(false)
     }
+    // File drags use a separate channel. Restore the real cursor for aiming
+    // and park at mouse-up, never after a long copy has finished.
+    func incomingFile(_ moving: Bool) {
+        guard !singleScreen, !active, moving != filePointer else { return }
+        filePointer = moving
+        if moving { returnCursor?.restore() } else { returnCursor?.park() }
+    }
+    func revealPointer() { returnCursor?.restore() }
     func release() {
-        returnCursor?.restore()
+        filePointer=false
+        revealPointer()
         for button in buttons.sorted() { mouseButton(button,false) }
         for key in keys.sorted() { keyEvent(key,false) }
         active=false; click.removeAll(); scrollX=0; scrollY=0
@@ -91,7 +103,9 @@ final class InputSink {
             release(); bounds=displayBounds()
             guard bounds.width>=200,bounds.height>=200 else{return nil}
             loc=CGPoint(x:singleScreen ? bounds.midX : side.startX(bounds),y:bounds.minY+(bounds.height-1)*CGFloat(v)/10000)
-            active=true; edge=ReturnMotion(); mouse(.mouseMoved); return nil
+            active=true; edge=ReturnMotion(); mouse(.mouseMoved)
+            targetChanged?(true)
+            return nil
         }
         if op=="leave" { returnToWindows(); return nil }
         guard active else {return nil}
@@ -334,6 +348,12 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 guard let self,self.session==id else {return}
                 self.featureNote.stringValue=message
             }
+            if !plan.reverse {
+                files.incomingDrag = { [weak self] moving in
+                    guard let self, self.session==id else {return}
+                    self.input.incomingFile(moving)
+                }
+            }
             do {
                 try files.start(remote,source:plan.reverse)
                 dragFiles=files
@@ -481,7 +501,7 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let wordmark=text("dedge",size:32,weight:.semibold)
         let tagline=text("消除边界，一套键鼠，两台电脑",size:15)
         tagline.textColor = .secondaryLabelColor
-        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.7"
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.9"
         versionLabel.stringValue=(previewOnly ? "离线预览 · " : "")+"v"+version
         if let url=Bundle.main.url(forResource:"dedge",withExtension:"icns"),
            let image=NSImage(contentsOf:url) {
@@ -728,6 +748,9 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     @objc private func suspendSession(_ notification:Notification) {
         if child != nil {finish("系统已暂停会话，恢复后请重新连接。")}
     }
+    func applicationDidChangeScreenParameters(_ n:Notification) {
+        input.revealPointer()
+    }
     func applicationWillTerminate(_ n:Notification) {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
@@ -912,6 +935,12 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 let hideOnReturn = !previewOnly && !plan.reverse && !plan.single
                 input=InputSink(singleScreen:plan.single,returnCursor:hideOnReturn ? .live() : nil)
                 input.side=side
+                if !plan.reverse && !plan.single {
+                    input.targetChanged = { [weak self] onMac in
+                        guard let self, self.session==id, self.authenticated else { return }
+                        self.stateTitle.stringValue=onMac ? "已连接 · 正在控制 Mac" : "已连接 · 已回到 Windows"
+                    }
+                }
                 guard !plan.reverse || armSource(side,id:id) else {
                     finish("无法启用 Mac 键鼠，请检查输入监控和设备控制权限。",state:.permission)
                     return
@@ -919,6 +948,10 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 negotiated=plan;authenticated=true
                 let features=[plan.clipboard ? "剪贴板":nil,plan.files ? "文件":nil,plan.sound != "off" ? "声音":nil].compactMap{$0}
                 featureNote.stringValue=features.isEmpty ? "本次仅共享键鼠" : "本次共享 · "+features.joined(separator:"、")
+                if plan.files {featureNote.stringValue="正在连接文件通道…"}
+                if selection.files && !plan.files {
+                    featureNote.stringValue="拖文件未启用，请在 Windows 也勾选"
+                }
                 beginFeatures(plan,token,id:id)
                 show(.paired,plan==selection ? "配对已验证。网络质量 · 采样中" : "已连接。部分共享功能未在两端同时开启。",side:side)
             } else if authenticated,negotiated?.reverse==true,op=="return",e.count==2,
@@ -1116,11 +1149,14 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             // The real InputSink path, with an isolated synthetic display and no event posting.
             var visibility:[Bool]=[]
             var pending:[()->Void]=[]
-            let cursor=MacReturnCursor(hiddenUntilMove:{visibility.append($0)},activity:{0},
-                                       schedule:{pending.append($0)})
+            var targets:[Bool]=[]
+            let cursor=MacReturnCursor(hide:{visibility.append(true);return true},
+                                       show:{visibility.append(false);return true},activity:{0},
+                                       observe:{pending.append($0);return {}})
             let sink=InputSink(displayBounds:{display},returnCursor:cursor,postEvent:{emitted.append($0.location)})
+            sink.targetChanged={targets.append($0)}
             _=sink.apply(["leave"])
-            precondition(visibility.isEmpty)
+            precondition(visibility.isEmpty && targets.isEmpty)
             sink.side=side
             precondition(sink.apply(["enter",5000])==nil)
             precondition(sink.apply(["move",5*sign,20])==nil)
@@ -1137,14 +1173,24 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             _=sink.apply(["move",100*sign,0])
             _=sink.apply(["leave"]) // F12 away from the edge does not move the pointer.
             precondition(visibility==[true,false,true] && emitted.count==5)
-            sink.release() // disconnect before the deferred action fires
+            sink.release() // disconnect before the next local activity check
             pending.removeFirst()()
             precondition(visibility==[true,false,true,false] && pending.isEmpty)
+            precondition(targets==[true,false,true,false])
+            visibility.removeAll()
+            sink.incomingFile(true)
+            sink.incomingFile(false)
+            sink.incomingFile(true)
+            precondition(visibility==[true,false])
+            _=sink.apply(["enter",2500])
+            sink.incomingFile(false) // stale file-end cannot hide the newly controlled Mac
+            precondition(visibility==[true,false] && targets.last==true)
+            sink.release()
         }
         // In single-screen mode even repeated overshoot stays on the chosen display.
         var pinned:[CGPoint]=[]
-        let unused=MacReturnCursor(hiddenUntilMove:{_ in preconditionFailure()},
-                                   activity:{preconditionFailure()},schedule:{_ in preconditionFailure()})
+        let unused=MacReturnCursor(hide:{preconditionFailure()},show:{preconditionFailure()},
+                                   activity:{preconditionFailure()},observe:{_ in preconditionFailure()})
         let fixed=InputSink(singleScreen:true,displayBounds:{display},returnCursor:unused,
                             postEvent:{pinned.append($0.location)})
         for side in [ScreenSide.left, .right] {

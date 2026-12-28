@@ -96,8 +96,8 @@ class BundleInputs(unittest.TestCase):
         self.assertGreater(len(icon),1024)
         self.assertEqual(icon[:4],b"icns")
         self.assertEqual(int.from_bytes(icon[4:8],"big"),len(icon))
-        self.assertEqual(info["CFBundleShortVersionString"],"0.4.7")
-        self.assertEqual(info["CFBundleVersion"],"47")
+        self.assertEqual(info["CFBundleShortVersionString"],"0.4.9")
+        self.assertEqual(info["CFBundleVersion"],"49")
         self.assertFalse(any(p.is_symlink() for p in contents.rglob("*")))
         for name in self.modules:
             self.assertEqual((resources/name).read_bytes(),(SOURCE/name).read_bytes())

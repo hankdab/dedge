@@ -17,7 +17,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"source"))
 from bridge import Queue, packet, tls_context, verify_peer
 from clipboard_image import Bitmap, from_dib, to_dibv5
-from file_bridge import EventPort, file_sink
+from file_bridge import EventPort, file_sink, file_source
 from audio_stream import receive_audio
 from session import Options
 from session_io import server_session
@@ -48,7 +48,7 @@ class BundledSessions(LoopbackFixture):
         cmd=[self.helper,"loopback",mode,str(self.address[1]),self.s[0],*self.c]
         child=self.launch(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                           env={"PATH":"","HOME":str(self.root),"LANG":"en_US.UTF-8"})
-        if mode not in ("input","forward"):
+        if mode not in ("input","forward","forward-files"):
             child.stdin.write(self.token)
         return child
 
@@ -137,6 +137,104 @@ class BundledSessions(LoopbackFixture):
                 stop.set()
                 owner.join(4)
         print("Windows-source bundled session passed with synthetic enter, return, quality and disconnect.")
+
+    def test_windows_drag_reaches_bundled_mac_receiver_only_after_release(self):
+        # Real loopback TLS and the app's file worker. Native Explorer and
+        # Finder gestures are simulated here and must also be checked by hand.
+        plan=Options("windows","dual",False,"off",True)
+        server=tls_context(True,self.c[0],*self.s)
+        config=SimpleNamespace(peer="127.0.0.1",peer_cert=self.c[0])
+        stop=threading.Event()
+        state={"locked":False}
+        gestures=[]
+        port=EventPort(gestures.append)
+        logs=[]
+        dest=self.root.resolve()/"drop here · 新建"
+        dest.mkdir()
+        chosen=self.root.resolve()/"跨屏样本.bin"
+        chosen.write_bytes(bytes(range(256))*8192)
+        target=dest/chosen.name
+
+        def media(session):
+            manager=optional_streams(listener,server,config,state,stop,logs.append,session)
+            self.assertEqual(set(manager.handlers),{"file-source"})
+            manager.handlers={"file-source":lambda ch,done,live:file_source(ch,port,live)}
+            return manager
+
+        def windows():
+            try:
+                conn,_=listener.accept()
+                with conn:
+                    conn.settimeout(4)
+                    with server.wrap_socket(conn,server_side=True) as sock:
+                        verify_peer(sock,self.c[0])
+                        server_session(sock,plan,"left",Queue(),state,stop,logs.append,auxiliary=media)
+            except Exception as exc:
+                self.errors.append(exc)
+
+        def drag(seq):
+            port.event(["down",seq,3600,1])
+            shown=self.read(files)
+            self.assertEqual(shown[0],"show")
+            self.assertEqual(shown[2:],[3600,1])
+            transfer=shown[1]
+            files.stdin.write(packet(["ready",transfer]))
+            self.wait_for(lambda:["armed",seq] in gestures)
+            self.assertTrue(port.relay_motion(-95,4))
+            self.assertEqual(self.read(files),["move",transfer,-95,4])
+            return transfer
+
+        def drop(seq,transfer):
+            port.event(["up",seq,[str(chosen)]])
+            self.assertEqual(self.read(files),["release",transfer])
+            files.stdin.write(packet(["folder",transfer,str(dest)]))
+            while True:
+                reply=self.read(files)
+                self.assertEqual(reply[1],transfer)
+                if reply[0]=="finish":break
+                self.assertEqual(reply[0],"progress")
+            self.wait_for(lambda:["stop",seq] in gestures)
+            return reply[2:]
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1",0))
+            listener.listen(4)
+            listener.settimeout(4)
+            self.address=listener.getsockname()
+            owner=threading.Thread(target=windows,daemon=True)
+            owner.start()
+            try:
+                keys=self.worker("forward-files")
+                status=self.read(keys)
+                self.assertEqual(status[:8],["status","connected","left",*plan.fields])
+                self.token=bytes.fromhex(status[8])
+                files=self.worker("file-sink")
+                self.assertEqual(self.read(files),["connected"])
+                transfer=drag(29)
+                self.assertEqual(list(dest.iterdir()),[])
+                port.abort()
+                self.assertEqual(self.read(files),["stop",transfer])
+                self.wait_for(lambda:["stop",29] in gestures)
+                transfer=drag(30)
+                self.assertEqual(list(dest.iterdir()),[])
+                self.assertEqual(drop(30,transfer),[1,0])
+                self.assertEqual(target.read_bytes(),chosen.read_bytes())
+                target.write_bytes(b"Keep this existing file.")
+                self.assertEqual(drop(31,drag(31)),[0,1])
+                self.assertEqual(target.read_bytes(),b"Keep this existing file.")
+                self.assertEqual(list(dest.iterdir()),[target])
+                self.assertTrue(state["connected"])
+                stop.set()
+                owner.join(4)
+                self.assertFalse(owner.is_alive())
+                self.assertFalse(self.errors,self.errors)
+                for child in (keys,files):
+                    code=child.wait(timeout=4)
+                    self.assertEqual(code,0,child.stderr.read(512))
+            finally:
+                stop.set()
+                owner.join(4)
+        print("Windows-source to Mac file worker passed: simulated cancel, no early data, 2 MiB and duplicate skip.")
 
     def test_real_helpers_share_one_reverse_session_until_lock(self):
         display=Device()

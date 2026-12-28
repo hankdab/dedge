@@ -4,57 +4,88 @@ import Foundation
 struct ReturnCursorChecks {
     static func main() {
         var calls = [Bool]()
-        var frames = [() -> Void]()
+        var tick: (() -> Void)?
         var activity: UInt64 = 0
         var samples = 0
+        var acceptHide = true
+        var acceptShow = true
+        var balance = 0
         func instance() -> MacReturnCursor {
-            MacReturnCursor(hiddenUntilMove: { calls.append($0) },
-                            activity: { samples += 1; return activity },
-                            schedule: { frames.append($0) })
+            MacReturnCursor(hide: {
+                calls.append(true)
+                if acceptHide { balance += 1 }
+                return acceptHide
+            }, show: {
+                calls.append(false)
+                if acceptShow { balance -= 1 }
+                return acceptShow
+            }, activity: { samples += 1; return activity }, observe: { check in
+                precondition(tick == nil)
+                tick = check
+                return { tick = nil }
+            })
         }
         let cursor = instance()
         cursor.restore()
-        precondition(calls.isEmpty && frames.isEmpty && samples == 0)
-        // All actions are injected. This executable never calls AppKit or HID.
+        precondition(calls.isEmpty && tick == nil && samples == 0)
+        // All OS calls are fakes. Exercise actual handoff behaviour under -O.
         for n in 0..<10_000 {
             calls.removeAll()
             cursor.park()
             cursor.park()
-            precondition(calls == [true] && frames.count == 1)
-            let queued = frames.removeFirst()
+            precondition(calls == [true] && balance == 1 && cursor.parked)
+            let stale = tick!
             switch n % 4 {
             case 0:
-                queued()
-                precondition(calls == [true, true])
+                for _ in 0..<60 { tick?() }
+                precondition(calls == [true] && cursor.parked)
                 cursor.restore()
-                precondition(calls == [true, true, false])
+                precondition(calls == [true, false])
             case 1:
                 activity += 1
-                queued()
-                precondition(calls == [true, false])
+                tick?()
+                precondition(calls == [true, false] && !cursor.parked)
             case 2:
                 cursor.restore()
-                queued()
+                activity += 1
+                stale()
                 precondition(calls == [true, false])
             default:
                 cursor.restore()
                 cursor.park()
-                queued()
-                precondition(calls == [true, false, true])
-                frames.removeFirst()()
-                cursor.restore()
-                precondition(calls == [true, false, true, true, false])
+                activity += 1
+                stale()
+                precondition(calls == [true, false, true] && cursor.parked)
+                tick?()
+                precondition(calls == [true, false, true, false])
             }
             let count = calls.count
             cursor.restore()
-            precondition(calls.count == count && calls.last == false && frames.isEmpty)
+            precondition(calls.count == count && tick == nil && !cursor.parked && balance == 0)
         }
+        calls.removeAll()
+        acceptHide = false
+        cursor.park()
+        cursor.restore()
+        precondition(calls == [true] && tick == nil && balance == 0)
+        acceptHide = true
+        acceptShow = false
+        calls.removeAll()
+        cursor.park()
+        cursor.restore()
+        cursor.park()
+        precondition(balance == 1 && cursor.parked && calls == [true, false])
+        acceptShow = true
+        tick?()
+        precondition(balance == 0 && !cursor.parked && calls == [true, false, false])
         calls.removeAll()
         var disposable: MacReturnCursor? = instance()
         disposable?.park()
+        // Retain the owner until its callback is captured even with -O.
+        let old = withExtendedLifetime(disposable) { tick! }
         disposable = nil
-        frames.removeFirst()()
-        precondition(calls == [true, false])
-        print("Mac return cursor checks passed: 10000 simulated transfers, local motion, rapid return and disposal")
+        old()
+        precondition(calls == [true, false] && balance == 0 && tick == nil)
+        print("Mac return cursor checks passed: 10000 simulated transfers, HID, failed hide/show, stale callbacks and disposal")
     }
 }

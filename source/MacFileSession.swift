@@ -1,5 +1,43 @@
 import AppKit
 import ApplicationServices
+import Darwin
+
+/// A helper writes small, newline-delimited messages and keeps its pipe open
+/// for the entire session. Read the bytes that are available in one syscall.
+/// Foundation's read(upToCount:) can wait for the full count on a Darwin pipe.
+struct FileMessageReader {
+    // Keep a private read descriptor so closing a retired session cannot
+    // redirect its pending read to the next helper through descriptor reuse.
+    private let input: FileHandle
+    init(_ pipe: FileHandle) throws {
+        let fd = fcntl(pipe.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+        guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
+        input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    func read(_ receive: ([Any]) -> Void) throws {
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        var pending = Data()
+        while true {
+            let count = chunk.withUnsafeMutableBytes {
+                Darwin.read(input.fileDescriptor, $0.baseAddress!, $0.count)
+            }
+            if count < 0 && errno == EINTR { continue }
+            if count == 0 && pending.isEmpty { return }
+            guard count > 0 else { throw CocoaError(.fileReadUnknown) }
+            pending.append(contentsOf: chunk.prefix(count))
+            while let end = pending.firstIndex(of: 10) {
+                let raw = pending[..<end]
+                guard !raw.isEmpty, raw.count <= 2048,
+                      let frame = try JSONSerialization.jsonObject(with: raw) as? [Any],
+                      frame.first is String else { throw CocoaError(.fileReadCorruptFile) }
+                pending.removeSubrange(...end)
+                receive(frame)
+            }
+            guard pending.count <= 2048 else { throw CocoaError(.fileReadCorruptFile) }
+        }
+    }
+}
 
 /// Resolve only a Finder object that can supply its own URL. A pointer position is never a path.
 /// No Apple Events, screen capture, clipboard inspection or last-selected-folder fallback.
@@ -217,6 +255,10 @@ import ApplicationServices
 }
 
 @MainActor final class SessionFiles {
+    var incomingDrag: ((Bool) -> Void)?
+    private var aiming = false {
+        didSet { if aiming != oldValue { incomingDrag?(aiming) } }
+    }
     private let receiver:FileFeedback
     private let edge=DragEdge()
     private var pipe:FeaturePipe?
@@ -238,24 +280,17 @@ import ApplicationServices
     func start(_ endpoint:FeatureEndpoint,source:Bool) throws {
         isSource=source
         let stream=try endpoint.start(source ? "file-source":"file-sink")
+        let reader:FileMessageReader
+        do { reader=try FileMessageReader(stream.output) }
+        catch { stream.stop(); throw error }
         pipe=stream
         DispatchQueue.global(qos:.userInitiated).async {[weak self] in
             do {
-                var pending=Data()
-                while true {
-                    guard let chunk=try stream.output.read(upToCount:8192),!chunk.isEmpty else {break}
-                    pending.append(chunk)
-                    while let cut=pending.firstIndex(of:10) {
-                        let raw=Data(pending[..<cut]);pending.removeSubrange(...cut)
-                        guard raw.count<=2048,let frame=try JSONSerialization.jsonObject(with:raw) as? [Any] else {
-                            throw CocoaError(.fileReadCorruptFile)
-                        }
-                        DispatchQueue.main.async {[weak self] in
-                            guard let self,self.pipe===stream else {return}
-                            self.handle(frame)
-                        }
+                try reader.read { frame in
+                    DispatchQueue.main.async {[weak self] in
+                        guard let self,self.pipe===stream else {return}
+                        self.handle(frame)
                     }
-                    if pending.count>2048 {break}
                 }
             } catch {}
             DispatchQueue.main.async {[weak self] in
@@ -287,13 +322,18 @@ import ApplicationServices
     func motion(_ pos:CGPoint,dx:Int,dy:Int)->Bool {isSource && pipe != nil && edge.movement(pos,dx:dx,dy:dy)}
     func up() {if isSource {edge.physicalUp()}}
     func cancel() {
+        aiming=false
         if isSource {edge.cancel()}
         if let id=active {send(["cancel",id]);receiver.clear(id);active=nil}
     }
+    #if DEDGE_PREVIEW
+    func simulate(_ frame:[Any]) { handle(frame) }
+    #endif
     private func handle(_ e:[Any]) {
         guard let op=e.first as? String else {return}
         if op=="connected" {
             if retries>0 {report("文件通道已恢复，可重新拖动。")}
+            else {report(isSource ? "拖文件已就绪 · Mac 到 Windows" : "拖文件已就绪 · Windows 到 Mac")}
             if isSource {
                 edge.configure(side,bounds)
                 edge.send={[weak self] event in self?.send(event)}
@@ -310,6 +350,8 @@ import ApplicationServices
         if op=="show",e.count==4,let y=e[2] as? Int,let count=e[3] as? Int,
            receiver.start(id,y:y,count:count) {
             active=id
+            aiming=true
+            report("拖入 Finder 文件夹或桌面后松手")
             send(["ready",id])
             return
         }
@@ -319,7 +361,11 @@ import ApplicationServices
             guard e.count==4,let dx=e[2] as? Int,let dy=e[3] as? Int else {return}
             receiver.move(id,dx:dx,dy:dy)
         case "release":
-            guard let point=receiver.release(id),let folder=FinderTarget.at(point),
+            aiming=false
+            guard let point=receiver.release(id) else {
+                cancel();report("请往 Mac 屏幕里面多拖一点再松手。");return
+            }
+            guard let folder=FinderTarget.at(point),
                   let current=CGEvent(source:nil)?.location,abs(current.x-point.x)<=1,abs(current.y-point.y)<=1 else {
                 cancel();report("请松手在可识别的桌面或 Finder 文件夹内。");return
             }
@@ -336,11 +382,12 @@ import ApplicationServices
         case "space":
             report("目标磁盘空间不足，本次未复制。")
         case "stop":
-            receiver.clear(id);self.active=nil
+            aiming=false;receiver.clear(id);self.active=nil
         default:break
         }
     }
     func stop() {
+        aiming=false
         retry?.cancel();retry=nil
         edge.invalidate();receiver.clear();active=nil
         let old=pipe;pipe=nil;old?.stop()

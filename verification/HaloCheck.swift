@@ -1,7 +1,58 @@
 import AppKit
 
 @main struct HaloCheck {
+    /// Require the ready message while the writer is still open. A fill-or-EOF
+    /// read would stall both sides of a real drag until the offer times out.
+    static func checkOpenFilePipe() throws {
+        let pipe = Pipe()
+        let input = try FileMessageReader(pipe.fileHandleForReading)
+        try pipe.fileHandleForReading.close()
+        let output = pipe.fileHandleForWriting
+        let delivered = DispatchSemaphore(value: 0)
+        let eof = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            var messages = [String]()
+            do {
+                try input.read { frame in
+                    messages.append(frame[0] as! String)
+                    delivered.signal()
+                }
+                if messages == ["connected", "show", "move", "release"] { eof.signal() }
+            } catch { return }
+        }
+        func expectFrame() throws {
+            guard delivered.wait(timeout: .now() + 1) == .success else {
+                try? output.close()
+                throw CocoaError(.fileReadUnknown)
+            }
+        }
+        let started = ProcessInfo.processInfo.systemUptime
+        try output.write(contentsOf: Data("[\"connected\"]\n".utf8))
+        try expectFrame()
+        let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        try output.write(contentsOf: Data("[\"sh".utf8))
+        precondition(delivered.wait(timeout: .now() + 0.025) == .timedOut)
+        try output.write(contentsOf: Data("ow\",8,4000,1]\n[\"move\",8,-52,0]\n[\"release\",8]\n".utf8))
+        for _ in 0..<3 { try expectFrame() }
+        try output.close()
+        precondition(eof.wait(timeout: .now() + 1) == .success)
+
+        // A partial, malformed or oversized line must not reach the UI.
+        for bad in ["[\"show\"", "false\n", "[9]\n", "\n", String(repeating:"x", count:2049)] {
+            let fixture = Pipe()
+            let reader = try FileMessageReader(fixture.fileHandleForReading)
+            try fixture.fileHandleForWriting.write(contentsOf: Data(bad.utf8))
+            try fixture.fileHandleForWriting.close()
+            do {
+                try reader.read { _ in preconditionFailure("accepted invalid file frame") }
+                preconditionFailure("invalid file pipe was clean EOF")
+            } catch {}
+        }
+        print("File pipe passed: ready in \(ms) ms before EOF, split and coalesced messages, rejected invalid frames.")
+    }
+
     @MainActor static func main() throws {
+        try checkOpenFilePipe()
         _=NSApplication.shared
         let root=FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent(UUID().uuidString,isDirectory:true)
@@ -26,7 +77,25 @@ import AppKit
             })==nil)
         }
         for side in [ScreenSide.left,.right] {
-            let view=FileFeedback(side:side,bounds:CGRect(x:0,y:0,width:1440,height:900),visible:false)
+            let display=CGRect(x:0,y:0,width:1440,height:900)
+            var reports=[String](),aiming=[Bool]()
+            let session=SessionFiles(side,bounds:display) {reports.append($0)}
+            session.incomingDrag={aiming.append($0)}
+            session.simulate(["connected"])
+            precondition(reports.last?.contains("Windows 到 Mac")==true)
+            session.simulate(["show",7,5000,1])
+            session.simulate(["stop",8])
+            precondition(aiming==[true])
+            session.simulate(["release",7])
+            precondition(aiming==[true,false] && reports.last?.contains("多拖一点")==true)
+            session.simulate(["show",9,5000,1])
+            session.simulate(["move",9,side == .left ? -80:80,0])
+            session.simulate(["release",9])
+            precondition(aiming==[true,false,true,false] && reports.last?.contains("Finder")==true)
+            session.simulate(["show",10,5000,1])
+            session.stop()
+            precondition(aiming==[true,false,true,false,true,false])
+            let view=FileFeedback(side:side,bounds:display,visible:false)
             precondition(!view.start(1,y:10001,count:3))
             precondition(view.start(2,y:5000,count:7))
             precondition(view.release(2)==nil)
