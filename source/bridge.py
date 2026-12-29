@@ -16,10 +16,19 @@ PROTOCOL = 3
 SIDES = ("left", "right")
 READY = ["ready", PROTOCOL]
 
-def tls_context(server, peer_pem, my_pem, my_key):
+# Optional v4 extension. Peers without ALPN support keep the original v4
+# handshake, file messages and keyboard/mouse behavior unchanged.
+DROP_FOLLOW = "dedge/4-drop-follow-1"
+
+def can_follow_drop(sock):
+    return getattr(sock, "selected_alpn_protocol", lambda: None)() == DROP_FOLLOW
+
+def tls_context(server, peer_pem, my_pem, my_key, *, follow_drop=False):
     c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
     c.minimum_version = ssl.TLSVersion.TLSv1_3
     c.verify_mode = ssl.CERT_REQUIRED
+    if follow_drop and ssl.HAS_ALPN:
+        c.set_alpn_protocols([DROP_FOLLOW])
     c.load_verify_locations(cafile=peer_pem)
     c.load_cert_chain(my_pem, my_key)
     return c

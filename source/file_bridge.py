@@ -160,19 +160,33 @@ def required_space(folder,entries):
     needed=0
     for item in entries:
         key=unicodedata.normalize("NFC",item.name).casefold()
-        if key not in names and not os.path.lexists(folder/item.name):
-            names.add(key)
+        if key in names:
+            continue
+        names.add(key)
+        if not os.path.lexists(folder/item.name):
             needed+=item.size
     return needed
 
 
+# Only the local Windows input pump can create this marker. It cannot come
+# from the helper's JSON pipe or be mistaken for the native drop itself.
+_PHYSICAL_RELEASE=object()
+
+
 class EventPort:
     """Native UI -> worker queue. Coalesce only adjacent motion for the same held drag."""
-    def __init__(self,notify):
+    def __init__(self,notify,*,follow=False):
         self.notify=notify
+        self.follow=follow
+        self.armed=None
+        self.landed=None
+        self.released=None
+        self.claimed=None  # last physical up claimed by the Windows pump only
+        self.lift_hint=None
+        self.changed=threading.Event()
         self.events=queue.Queue(256)
         self.motion=None
-        self.cancelled=set()
+        self.cancelled=None
         self.lock=threading.Lock()
         self.ended=threading.Event()
         self.current=None
@@ -189,14 +203,27 @@ class EventPort:
         key,seq=msg[:2]
         with self.lock:
             if key=="down" and begin_event(msg):
+                # A busy file worker cannot accept another native drag. Never
+                # divert the local pointer to an offer waiting behind a copy.
+                if self.current is not None:
+                    return
+                self.landed=None
+                self.released=self.lift_hint=None
                 self.held=seq
-            elif key in ("up","cancel") and self.held==seq:
-                self.held=None
             if key=="cancel":
-                self.cancelled.add(seq)
-                self.motion=None
-                if len(self.cancelled)>1024:
-                    self.ended.set()
+                # A stale native stop must neither cancel a later gesture nor
+                # retain a history of every cancelled transfer in the session.
+                if seq!=self.held and seq!=self.current:
+                    return
+                self.cancelled=seq
+                if self.motion and self.motion[1]==seq:
+                    self.motion=None
+                if self.landed and self.landed[0]==seq:
+                    self.landed=None
+            if key in ("up","cancel") and self.held==seq:
+                self.lift_hint=None
+                if key=="up":self.released=seq
+                self.held=None
             if key=="motion" and len(msg)==4 and all(number(d,-16384,16384) for d in msg[2:]):
                 if self.motion and self.motion[1]==seq:
                     msg=["motion",seq,*[max(-16384,min(16384,a+b)) for a,b in zip(msg[2:],self.motion[2:])]]
@@ -205,6 +232,49 @@ class EventPort:
             if self.motion:
                 self._put(self.motion);self.motion=None
             self._put(msg)
+            # Wake promptly for down, up, cancel, ready and the resolved
+            # folder. Motion alone remains coalesced for at most one tick.
+            self.changed.set()
+
+    def activate(self,seq,*,source):
+        with self.lock:
+            if self.ended.is_set() or self.current is not None or (source and self.held!=seq):
+                return False
+            self.cancelled=None
+            self.current=seq
+            return True
+
+    def physical_release(self,seq):
+        """Begin destination lookup in parallel with Explorer's Drop callback.
+
+        The mouse hook may never wait for the pipe reader. In case of contention
+        the original native-up path performs exactly the same lookup a bit later.
+        """
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            if (self.follow and self.live(seq) and self.current==self.held==self.armed==seq
+                    and self.lift_hint is None):
+                self.lift_hint=seq
+                self.changed.set()
+        finally:
+            self.lock.release()
+
+    def confirm_landing(self,seq,key):
+        with self.lock:
+            if (not self.follow or not self.live(seq) or self.current!=seq
+                    or self.armed!=seq or self.held is not None or self.released!=seq):
+                return False
+            self.landed=(seq,key)
+            return True
+
+    def stopped(self,seq):
+        with self.lock:
+            if self.current==seq:self.current=None
+            if self.lift_hint==seq:self.lift_hint=None
+            if self.armed==seq:self.armed=None
+            if self.held==seq:self.held=None
+        self.notify(["stop",seq])
 
     def relay_motion(self,dx,dy):
         seq=self.held
@@ -236,10 +306,18 @@ class EventPort:
             except queue.Empty:
                 event=self.motion
                 self.motion=None
+                # The last drag delta must precede lift. An already queued
+                # native up supersedes the hint and is never sent twice.
+                if event is None and self.lift_hint is not None:
+                    seq=self.lift_hint
+                    self.lift_hint=None
+                    if seq==self.held and self.live(seq):
+                        return [_PHYSICAL_RELEASE,seq]
+                self.changed.clear()
                 return event
 
     def live(self,seq=None):
-        return not self.ended.is_set() and (seq is None or seq not in self.cancelled)
+        return not self.ended.is_set() and (seq is None or seq!=self.cancelled)
 
     def wait(self,seq,timeout,allowed):
         deadline=time.monotonic()+timeout
@@ -247,7 +325,8 @@ class EventPort:
             msg=self.poll()
             if msg and msg[1]==seq:
                 return msg
-            self.ended.wait(.003)
+            if not msg:
+                self.changed.wait(min(.02,max(0,deadline-time.monotonic())))
         return None
 
 
@@ -271,25 +350,25 @@ def file_source(channel,port,allowed):
     while allowed() and port.live():
         event=port.poll()
         if not event:
-            if available(channel,.005):
+            if available(channel,0):
                 raise EOFError("Peer ended file channel")
+            port.changed.wait(.02)
             continue
         if not begin_event(event):
             continue
         _,seq,y,count=event
-        if not port.live(seq) or port.held!=seq:
+        if not port.activate(seq,source=True):
             continue
         gesture=uuid4()
         key=gesture.hex
-        port.current=seq
         send(["take",key,y,count])
         response=receive(channel)
         if response==["reject",key]:
-            port.notify(["stop",seq])
-            port.current=None
+            port.stopped(seq)
             continue
         if response!=["ready",key]:
             raise ValueError("Missing native handoff")
+        port.armed=seq
         port.notify(["armed",seq])
         try:
             while allowed() and port.live(seq):
@@ -299,14 +378,34 @@ def file_source(channel,port,allowed):
                     break
                 msg=port.poll()
                 if not msg:
-                    port.ended.wait(.004)
+                    port.changed.wait(.004)
                     continue
                 if msg[1]!=seq:
                     continue
                 if msg[0]=="motion" and len(msg)==4 and all(number(n,-16384,16384) for n in msg[2:]):
                     send(["move",key,*msg[2:]])
                     continue
-                if msg[0]!="up" or len(msg)!=3 or type(msg[2]) is not list or len(msg[2])!=count:
+                early=port.follow and msg[0] is _PHYSICAL_RELEASE
+                if not early and msg[0]!="up":
+                    send(["cancel",key])
+                    break
+                if port.follow:
+                    # Only the opaque gesture id crosses here. No file may be
+                    # enumerated and no input may switch on this hint alone.
+                    send(["lift",key])
+                    response=receive(channel)
+                    if response==["reject",key]:
+                        break
+                    if response!=["landed",key]:
+                        raise ValueError("No matching native landing")
+                    if early:
+                        # An invalidated Explorer drop, drag-leave or timeout
+                        # must discard an already approved Finder destination.
+                        msg=port.wait(seq,2,allowed)
+                if (not msg or msg[:2]!=["up",seq] or len(msg)!=3 or
+                        type(msg[2]) is not list or len(msg[2])!=count or
+                        not allowed() or not port.live(seq) or
+                        (port.follow and not port.confirm_landing(seq,key))):
                     send(["cancel",key])
                     break
                 try:
@@ -331,8 +430,7 @@ def file_source(channel,port,allowed):
                 if channel.active:
                     send(["cancel",key])
         finally:
-            port.current=None
-            port.notify(["stop",seq])
+            port.stopped(seq)
 
 
 def file_sink(channel,port,allowed):
@@ -349,7 +447,8 @@ def file_sink(channel,port,allowed):
         if gesture.hex!=key:
             raise ValueError("Invalid drag ID")
         seq=uuid4().int%(2**31-1)+1
-        port.current=seq
+        if not port.activate(seq,source=False):
+            return
         port.notify(["show",seq,y,count])
         finished=False
         try:
@@ -367,10 +466,12 @@ def file_sink(channel,port,allowed):
                         and all(number(n,-16384,16384) for n in msg[2:])):
                     port.notify(["move",seq,*msg[2:]])
                     continue
-                if len(msg)!=3 or msg[:2]!=["drop",key]:
-                    raise ValueError("No matching physical drop")
-                entries=manifest(msg[2],count)
-                port.notify(["release",seq])
+                early=port.follow and msg==["lift",key]
+                if not early:
+                    if len(msg)!=3 or msg[:2]!=["drop",key]:
+                        raise ValueError("No matching physical drop")
+                    entries=manifest(msg[2],count)
+                port.notify(["release",seq,key] if early else ["release",seq])
                 reply=port.wait(seq,2,allowed)
                 if not reply or len(reply)!=3 or reply[:2]!=["folder",seq]:
                     send(["reject",key])
@@ -391,6 +492,19 @@ def file_sink(channel,port,allowed):
                 if not permitted():
                     send(["reject",key])
                     break
+                if early:
+                    # Only a verified local destination can advance input.
+                    # A landed reply does not authorize reading any file.
+                    send(["landed",key])
+                    msg=receive(channel)
+                    if msg==["cancel",key]:
+                        break
+                    if len(msg)!=3 or msg[:2]!=["drop",key]:
+                        raise ValueError("No manifest for this landing")
+                    entries=manifest(msg[2],count)
+                    if not permitted():
+                        send(["reject",key])
+                        break
                 try:
                     needed=required_space(folder,entries)
                     if needed>shutil.disk_usage(folder).free:

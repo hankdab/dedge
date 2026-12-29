@@ -7,7 +7,7 @@ import unittest
 import uuid
 
 import test_share_channel
-from drop_batch import Cancelled, CHUNK, Drop, Entry, SIZE, Progress
+from drop_batch import Cancelled, CHUNK, Drop, Entry, SIZE, Progress, REQUEST, REQUEST_WINDOW
 
 
 def armed(ticket, entries):
@@ -53,6 +53,57 @@ class BatchTests(test_share_channel.PairFixture):
         self.assertEqual(len(list(self.target.iterdir())),36)
         for index in requested:
             self.assertEqual(paths[index].read_bytes(),contents[index])
+
+    def test_request_windows_are_bounded_ordered_and_collision_safe(self):
+        sizes=[1024]*33+[CHUNK+1,1,CHUNK,0,5,1]
+        entries=[Entry(f"{i}.dat",size) for i,size in enumerate(sizes)]
+        entries.extend([Entry("Already.txt",10),Entry("ALREADY.TXT",10)])
+        targets=[self.target/entry.name for entry in entries]
+        targets[-2].write_bytes(b"keep")
+        job=armed(self.token,entries)
+        groups=[]
+        skips=[]
+        consumed=[]
+        for i,request in job._requests(targets):
+            if request is None:
+                skips.append(i)
+                continue
+            if request:
+                rows=list(REQUEST.iter_unpack(request))
+                self.assertTrue(all(key==self.token.bytes for key,_ in rows))
+                group=[index for _,index in rows]
+                self.assertLessEqual(len(group),REQUEST_WINDOW)
+                self.assertTrue(len(group)==1 or sum(sizes[index] for index in group)<=CHUNK)
+                self.assertEqual(group[0],i)
+                groups.append(group)
+            consumed.append(i)
+        self.assertEqual(skips,[len(sizes),len(sizes)+1])
+        self.assertEqual(groups[:2],[list(range(16)),list(range(16,32))])
+        self.assertIn([33],groups)
+        self.assertEqual(consumed,list(range(len(sizes))))
+        self.assertEqual(sum(groups,[]),consumed)
+        self.assertEqual(targets[-2].read_bytes(),b"keep")
+
+    def test_cancel_in_window_and_late_collision_do_not_replace_targets(self):
+        entries=[Entry("one.bin",1),Entry("two.bin",1),Entry("three.bin",1)]
+        paths=[self.target/e.name for e in entries]
+        def sender(ch):
+            armed(self.token,entries).serve(ch,lambda i:BytesIO(bytes([i])))
+        def receiver(ch):
+            def race(p):
+                if p.completed==1 and not paths[1].exists():paths[1].write_bytes(b"existing")
+            return armed(self.token,entries).receive(ch,paths,self.target,race)
+        _,end=self.run_pair("file-source","file-sink",sender,receiver)
+        self.assertEqual(end.skipped,(1,))
+        self.assertEqual([p.read_bytes() for p in paths],[bytes([0]),b"existing",bytes([2])])
+        second=self.target/"second"
+        second.mkdir()
+        job=armed(self.token,entries)
+        def stop(progress):
+            if progress.written:job.cancel()
+        with self.assertRaises(Cancelled):
+            job.receive(fake(b"x"),[second/e.name for e in entries],second,stop)
+        self.assertEqual(list(second.iterdir()),[])
 
     def test_bounded_stream_and_exact_commit(self):
         # Default is small for CI. Explicit opt-in tests above the old 128 MiB lab cap.

@@ -7,6 +7,7 @@ import CoreGraphics
 final class MacReturnCursor {
     typealias Cancel = () -> Void
     typealias Observe = (@escaping () -> Void) -> Cancel
+    private let placeEdge: (CGPoint) -> Void
     private let hide: () -> Bool
     private let show: () -> Bool
     private let activity: () -> UInt64
@@ -17,7 +18,9 @@ final class MacReturnCursor {
     private(set) var parked = false
 
     init(hide: @escaping () -> Bool, show: @escaping () -> Bool,
-         activity: @escaping () -> UInt64, observe: @escaping Observe) {
+         activity: @escaping () -> UInt64, observe: @escaping Observe,
+         placeEdge: @escaping (CGPoint) -> Void = { _ in }) {
+        self.placeEdge = placeEdge
         self.hide = hide
         self.show = show
         self.activity = activity
@@ -42,11 +45,19 @@ final class MacReturnCursor {
             timer.tolerance = 0.003
             RunLoop.main.add(timer, forMode: .common)
             return { timer.invalidate() }
+        }, placeEdge: { point in
+            // Quartz updates the position synchronously without queuing a
+            // mouse-moved event after control has already left this display.
+            // Even if a display changed, still balance visibility as for F12.
+            _ = CGWarpMouseCursorPosition(point)
         })
     }
 
-    func park() {
+    func park(atEdge point: CGPoint? = nil) {
         guard !parked else { return }
+        // Sample only after the final alignment. F12 and file releases leave
+        // the cursor at its current position and never call placeEdge.
+        if let point { placeEdge(point) }
         let before = activity()
         guard hide() else { return }
         parked = true

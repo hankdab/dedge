@@ -10,7 +10,7 @@ sys.path.insert(0,os.path.dirname(os.path.realpath(__file__)))
 
 from file_bridge import EventPort,file_source,file_sink
 from audio_stream import send_audio,receive_audio
-from bridge import PORT, DEAD, office_ip, tls_context
+from bridge import PORT, DEAD, can_follow_drop, office_ip, tls_context
 from share_streams import bound_client, NativePort, sync_clipboard, exact
 
 
@@ -29,7 +29,7 @@ def run(channel,reader,writer):
     if channel.mode in ("file-source","file-sink"):
         def send(msg):
             writer.write(json.dumps(msg,separators=(",",":")).encode()+b"\n")
-        port=EventPort(send)
+        port=EventPort(send,follow=channel.mode=="file-sink" and can_follow_drop(channel.stream))
         input_pipe=os.fdopen(os.dup(reader.fileno()),"rb")
         threading.Thread(target=port.read_pipe,args=(input_pipe,),daemon=True).start()
         send(["connected"])
@@ -65,7 +65,7 @@ def main():
     if host==bind:
         raise ValueError("Bad endpoints")
     token=exact(sys.stdin.buffer.read,16).hex()
-    ctx=tls_context(False,peer_cert,cert,key)
+    ctx=tls_context(False,peer_cert,cert,key,follow_drop=mode=="file-sink")
     with socket.create_connection((host,PORT),timeout=DEAD+1,source_address=(bind,0)) as raw:
         raw.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
         with ctx.wrap_socket(raw,server_hostname=host) as sock:

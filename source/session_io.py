@@ -6,7 +6,7 @@ import select
 import time
 from contextlib import nullcontext
 
-from bridge import DEAD, HEARTBEAT, packet, valid_event
+from bridge import DEAD, HEARTBEAT, can_follow_drop, isint, packet, valid_event
 from link_quality import LinkQuality
 from reverse_input import Receive, valid as reverse_valid
 from session import accept_options, request_options
@@ -45,6 +45,17 @@ class Pulse:
             return self.quality.summary(detail=True)
 
 
+def follows_files(sock, session):
+    return (session.options.files and not session.reverse and session.options.mode=="dual"
+            and can_follow_drop(sock))
+
+
+def drop_entry(event):
+    return (len(event)==3 and event[0]=="drop-enter" and type(event[1]) is str
+            and len(event[1])==32 and all(c in "0123456789abcdef" for c in event[1])
+            and isint(event[2],0,10000))
+
+
 def sharing_description(options):
     labels=[]
     if options.clipboard:labels.append("剪贴板")
@@ -69,7 +80,7 @@ def server_session(sock, options, side, outgoing, state, stop, status, *,
     with manager as extra:
         outgoing.reset()
         state.update(back=False,back_y=None,session=session,auxiliary=extra,
-                     connected=True,focus="windows",audio_focus=None)
+                     connected=True,focus="windows",audio_focus=None,follow_drop=follows_files(sock,session))
         last = clock()
         beat = last
         pulse = Pulse()
@@ -112,7 +123,7 @@ def server_session(sock, options, side, outgoing, state, stop, status, *,
                         else:
                             raise ValueError("Unexpected input for selected role")
         finally:
-            state.update(connected=False,back=True,session=None,auxiliary=None,focus="windows",audio_focus=None)
+            state.update(connected=False,back=True,session=None,auxiliary=None,focus="windows",audio_focus=None,follow_drop=False)
             outgoing.reset()
             if receiver:
                 receiver.cleanup()
@@ -134,6 +145,7 @@ def from_app(line, session):
 def client_session(sock,options,control,output,*,clock=time.perf_counter):
     session, reader, pending = request_options(sock,options)
     output(session.local_frame)
+    follow_drop=follows_files(sock,session)
     last=clock()
     pulse=Pulse()
     buf=bytearray()
@@ -149,6 +161,8 @@ def client_session(sock,options,control,output,*,clock=time.perf_counter):
             elif session.reverse:
                 if not reverse_valid(event,False) or event[0]!="return":
                     raise ValueError("Unexpected reply to source")
+                output(event)
+            elif follow_drop and drop_entry(event):
                 output(event)
             elif valid_event(event) and event[0] in ("enter","leave","move","button","key","wheel"):
                 output(event)

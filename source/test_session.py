@@ -62,9 +62,9 @@ class Agreement(unittest.TestCase):
 
 class Paired(LoopbackFixture):
     @contextmanager
-    def pair(self,server,client,side="left"):
-        sc=tls_context(True,self.c[0],*self.s)
-        cc=tls_context(False,self.s[0],*self.c)
+    def pair(self,server,client,side="left",*,follow=(False,False)):
+        sc=tls_context(True,self.c[0],*self.s,follow_drop=follow[0])
+        cc=tls_context(False,self.s[0],*self.c,follow_drop=follow[1])
         self.inputs=Queue()
         self.state={"locked":False}
         self.sink=Device()
@@ -105,6 +105,23 @@ class Paired(LoopbackFixture):
         while not test():
             if time.monotonic()>limit:self.fail("Missing event")
             time.sleep(.005)
+
+    def test_drop_entry_only_when_both_versions_and_settings_allow(self):
+        for support,files in [((True,True),True),((True,False),True),((False,True),True),((True,True),False)]:
+            with self.subTest(support=support,files=files):
+                opt=Options(files=files)
+                with self.pair(opt,opt,follow=support) as (a,b):
+                    self.assertEqual(self.frames.get(timeout=2)[0],"status")
+                    self.wait_for(lambda:self.state.get("connected"))
+                    modern=all(support) and files
+                    self.assertEqual(self.state["follow_drop"],modern)
+                    entry=["drop-enter","d"*32,4250] if modern else ["enter",4250]
+                    for ev in (entry,["move",25,3],["leave"]):
+                        self.inputs.push(ev)
+                        self.assertEqual(self.frames.get(timeout=2),ev)
+                    self.pipe.close()
+                    b.result(timeout=2);a.result(timeout=2)
+                    self.assertFalse(self.state["follow_drop"])
 
     def test_forward_and_quality(self):
         with self.pair(Options(),Options()) as (a,b):

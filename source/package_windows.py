@@ -9,7 +9,7 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.4.6"
+VERSION = "0.4.13"
 ICON = ROOT / "assets" / "dedge.ico"
 # Version the cached icon name without changing the upgrade family or shortcut names.
 ICON_ID = "dedge" + VERSION.replace(".", "") + ".ico"

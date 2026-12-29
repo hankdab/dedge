@@ -35,6 +35,93 @@ def observe_mouse_contact(edge, point, boundary, stamp, eligible, monitor_from):
     edge.observe(x, boundary, stamp, eligible)
 
 
+class DropContinuation:
+    """Match the physical up, native drop and Finder reply for one drag.
+
+    Use one local clock for the short wait. Windows event stamps are a
+    separate ordering signal, never the start of a subtraction from 'now'.
+    """
+    LIMIT_MS=180  # below the Mac's 250 ms single-use landing lifetime
+    CLOCK_SLOP_MS=16
+
+    def __init__(self):
+        self.started_at=None
+        self.notice=None
+        self.cancel()
+
+    def cancel(self,notice=None):
+        if notice and self.port is not None:
+            self.notice=notice
+        self.port=None
+        self.seq=None
+        self.moves=None
+
+    def begin(self,port,y,stamp,now=None,observed=None):
+        self.cancel()
+        if port is None or not port.follow:
+            return
+        seq=port.held
+        # A callback from Explorer can already have cleared 'held'. Only
+        # accept the exact gesture relayed during this physical button press.
+        if observed is not None:
+            if observed[0] is not port:
+                return
+            if seq is None and observed[1] is not None and port.released==observed[1]:
+                seq=port.released
+            if seq!=observed[1]:
+                return
+        if seq is None or port.claimed==seq or not port.live(seq):
+            return
+        landed=port.landed
+        if port.armed!=seq and not (landed and landed[0]==seq):
+            return
+        # A later click while Explorer finishes cannot revive a cancelled up.
+        port.claimed=seq
+        self.port,self.seq,self.y,self.stamp=port,seq,y,stamp
+        self.started_at=stamp if now is None else now
+        self.moves=Queue()
+        self.notice=None
+        port.physical_release(seq)
+
+    def pending(self,port,now):
+        if self.port is None:
+            return False
+        landed=self.port.landed
+        if (port is not self.port or not port.live(self.seq)
+                or (port.held is not None and port.held!=self.seq)
+                or (port.armed!=self.seq and not (landed and landed[0]==self.seq))):
+            self.cancel()
+            return False
+        if elapsed32(now,self.started_at)>=self.LIMIT_MS:
+            stage="等待访达确认超时" if port.released==self.seq else "等待 Windows 拖放超时"
+            self.cancel(stage+"，鼠标留在 Windows。")
+            return False
+        return True
+
+    def motion(self,port,dx,dy,stamp,now):
+        if not self.pending(port,now):
+            return False
+        # A coarse Windows tick may trail GetMessageTime by one timer tick.
+        # Still discard old deltas and messages from before the physical up.
+        age=elapsed32(now,stamp)
+        if (elapsed32(stamp,self.stamp)<0x80000000 and
+                (age<=RAW_MAX_AGE_MS or elapsed32(stamp,now)<=self.CLOCK_SLOP_MS)):
+            if not self.moves.push(["move",max(-16384,min(16384,dx)),max(-16384,min(16384,dy))]):
+                self.cancel("移动积压，鼠标留在 Windows。")
+        return True
+
+    def take(self,port,now):
+        if not self.pending(port,now):
+            return None
+        landed=port.landed
+        if not landed or landed[0]!=self.seq:
+            return None
+        result=landed[1],self.y,self.stamp,self.moves.drain()
+        self.notice=f"落点已确认，已请求接管 · {elapsed32(now,self.started_at)} ms"
+        self.cancel()
+        return result
+
+
 def serve(args, ctx, channel, state, stop, status):
     with socket.socket() as listener:
         try:
@@ -148,7 +235,8 @@ def _run(args, stop=None, status=None):
         status=lambda message:print(message,flush=True)
     if not args.check_native:
         args.bind=office_ip(args.bind);args.peer=office_ip(args.peer)
-        ctx=tls_context(True,args.peer_cert,args.cert,args.key)
+        ctx=tls_context(True,args.peer_cert,args.cert,args.key,
+                        follow_drop=getattr(args,"options",Options()).files)
     u=C.WinDLL("user32",use_last_error=True)
     k=C.WinDLL("kernel32",use_last_error=True)
     wts=C.WinDLL("wtsapi32",use_last_error=True)
@@ -219,6 +307,8 @@ def _run(args, stop=None, status=None):
     state={"connected":False,"back":False,"back_y":None,"locked":False}
     single=getattr(args,"options",Options()).mode=="single"
     edge=Edge(args.side,crossing=not single)
+    following=DropContinuation()
+    observed_drag=None
     def boundary_x():
         return left if args.side=="left" else right
     local_keys=set(); local_buttons=set(); consumed=set()
@@ -246,6 +336,7 @@ def _run(args, stop=None, status=None):
 
     def leave(notify,return_p=None):
         nonlocal remote
+        following.cancel()
         if not remote:
             return
         remote=False
@@ -258,14 +349,16 @@ def _run(args, stop=None, status=None):
         if not single:
             warp(win_return_x(args.side,right,left),y)
 
-    def enter(y,stamp):
+    def enter(y,stamp,landing=None):
         nonlocal remote,remote_y,remote_stamp
         if single and (not display or display.core.phase!=Focus.MAC):
             return False
-        if remote or not state["connected"] or state["back"] or local_keys or local_buttons or consumed:
+        if remote or not state["connected"] or state["back"] or state["locked"] or local_keys or local_buttons or consumed:
             return
         remote_y=max(top,min(bottom,y))
-        if queue.push(["enter",relative_y(remote_y,top,bottom)]):
+        height=relative_y(remote_y,top,bottom)
+        if queue.push(["drop-enter",landing,height] if landing else ["enter",height]):
+            following.cancel()
             remote=True
             select_focus(state,"mac")
             remote_stamp=stamp
@@ -288,8 +381,25 @@ def _run(args, stop=None, status=None):
     def can_enter():
         return not single and state["connected"] and not state["back"] and not state["locked"] and not local_keys and not local_buttons
 
+    def continue_drop():
+        if following.port is None:
+            return
+        if (not can_enter() or remote or consumed or swallow_f12 or stop.is_set()
+                or owner is not state.get("session") or not state.get("follow_drop")):
+            following.cancel()
+            return
+        confirmed=following.take(state.get("file_port"),ticks()&0xffffffff)
+        if confirmed:
+            ticket,y,stamp,movements=confirmed
+            if enter(y,stamp,ticket):
+                for motion in movements:
+                    if not queue.push(motion):
+                        leave(True)
+                        break
+
     @FUN
     def mouse(code,msg,ptr):
+        nonlocal observed_drag
         if code<0: return call(None,code,msg,ptr)
         try:
             s=C.cast(ptr,C.POINTER(MT)).contents
@@ -298,13 +408,19 @@ def _run(args, stop=None, status=None):
             pending_return()
             if msg==0x0200:
                 file_port=state.get("file_port")
+                if following.port is not None and following.pending(file_port,ticks()&0xffffffff):
+                    return 1
                 if (not single and not remote and state["connected"] and file_port and file_port.held is not None
                         and file_port.live(file_port.held) and 0 in local_buttons):
+                    observed_drag=(file_port,file_port.held)
                     return 1
                 if remote:
                     return 1
                 observe_mouse_contact(edge,s.pos,boundary_x(),s.time,can_enter() and top<=s.pos.y<=bottom,monitor_from)
                 return call(None,code,msg,ptr)
+            # A new local action wins over a still-unconfirmed landing.
+            continue_drop()
+            following.cancel("检测到新的本机操作，鼠标留在 Windows。")
             buttons={0x201:(0,True),0x202:(0,False),0x204:(1,True),0x205:(1,False),0x207:(2,True),0x208:(2,False)}
             if msg in buttons:
                 bid,down=buttons[msg]
@@ -319,8 +435,19 @@ def _run(args, stop=None, status=None):
                     if not queue.push(["button",bid,down]):leave(False)
                     return 1
                 if down:
+                    if bid==0:observed_drag=None
                     local_buttons.add(bid);edge.clear_contact()
-                else:local_buttons.discard(bid)
+                else:
+                    was_down=bid in local_buttons
+                    local_buttons.discard(bid)
+                    if (bid==0 and was_down and state.get("follow_drop") and can_enter()
+                            and not consumed and not swallow_f12):
+                        following.begin(state.get("file_port"),s.pos.y,s.time,
+                                        now=ticks()&0xffffffff,observed=observed_drag)
+                        edge.clear_contact()
+                    elif bid==0 and was_down and observed_drag is not None and state.get("follow_drop"):
+                        following.notice="本机操作尚未结束，鼠标留在 Windows。"
+                    if bid==0:observed_drag=None
             if remote and msg in (0x20A,0x20E):
                 amount=C.c_int16(s.data>>16).value
                 if not queue.push(["wheel",amount if msg==0x20A else 0,amount if msg==0x20E else 0]):leave(False)
@@ -340,10 +467,18 @@ def _run(args, stop=None, status=None):
             if s.flags & 0x10:
                 return call(None,code,msg,ptr)
             down=not bool(s.flags & 0x80); vk=s.vk; extended=bool(s.flags & 1)
+            pending_drop=following.port is not None
+            if vk not in (27,123):
+                continue_drop()
+            following.cancel("检测到新的本机操作，鼠标留在 Windows。" if vk not in (27,123) else None)
             if down and vk in (27,123):
                 file_port=state.get("file_port")
-                if file_port:file_port.abort()
-            if vk==123 and (remote or swallow_f12 or (display and display.core.phase!=Focus.WINDOWS)):
+                # F12 returns control. A copy already released to Finder can
+                # finish in the background. Esc still cancels the transfer.
+                if file_port and (vk==27 or not file_port.follow or
+                                  (file_port.held is not None and 0 in local_buttons)):
+                    file_port.abort()
+            if vk==123 and (remote or pending_drop or swallow_f12 or (display and display.core.phase!=Focus.WINDOWS)):
                 if down and not swallow_f12:
                     if display:display.emergency()
                     else:leave(True)
@@ -371,7 +506,7 @@ def _run(args, stop=None, status=None):
 
     @WPROC
     def wnd(hwnd,msg,wp,lp):
-        nonlocal left,top,right,bottom
+        nonlocal left,top,right,bottom,observed_drag
         try:
             if msg==WM_SETCURSOR and parked.set_cursor(hwnd):
                 return 1
@@ -399,8 +534,11 @@ def _run(args, stop=None, status=None):
                                 stamp=msgtime() & 0xffffffff
                                 t=ticks() & 0xffffffff
                                 file_port=state.get("file_port")
-                                if (not single and not remote and 0 in local_buttons and file_port
+                                if following.motion(file_port,m.dx,m.dy,stamp,t):
+                                    edge.clear_contact()
+                                elif (not single and not remote and 0 in local_buttons and file_port
                                     and elapsed32(t,stamp)<=RAW_MAX_AGE_MS and file_port.relay_motion(m.dx,m.dy)):
+                                    observed_drag=(file_port,file_port.held)
                                     edge.clear_contact()
                                 elif remote:
                                     # Queued local raw motion is not remote movement.
@@ -450,6 +588,8 @@ def _run(args, stop=None, status=None):
                 leave(False)
                 local_keys.clear();local_buttons.clear();consumed.clear()
                 swallow_f12=False
+                observed_drag=None
+                following.notice=None
                 owner=current
                 if single and current:
                     if display_worker is None:
@@ -466,6 +606,15 @@ def _run(args, stop=None, status=None):
                 local_keys.clear(); local_buttons.clear(); consumed.clear()
             while pump(C.byref(msg),None,0,0,1):
                 dispatch(C.byref(msg))
+            # Consume only the matching file worker acknowledgement, even
+            # if there was no subsequent motion and the copy is still busy.
+            continue_drop()
+            if following.notice is not None:
+                # Only a short outcome for the current UI. No hook I/O,
+                # paths, gesture IDs, coordinates, keys or persistent logs.
+                if state["connected"] and not state["locked"] and owner is state.get("session"):
+                    status("共享提示 · "+following.notice)
+                following.notice=None
             if display and state["connected"] and not state["locked"] and owner is state.get("session"):
                 display.tick(bool(local_keys or local_buttons or consumed or display.chord.held or swallow_f12))
                 if display.core.phase==Focus.MAC and not remote:

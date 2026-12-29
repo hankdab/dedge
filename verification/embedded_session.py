@@ -8,7 +8,7 @@ import mac_transport,mac_media
 from bridge import tls_context,verify_peer,packet
 from session import Options
 from share_streams import exact,bound_client
-ctx=tls_context(False,server,cert,key)
+ctx=tls_context(False,server,cert,key,follow_drop=kind in ("forward-files","file-sink"))
 def output(event):
     sys.stdout.buffer.write(packet(event))
     sys.stdout.buffer.flush()

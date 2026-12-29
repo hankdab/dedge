@@ -10,8 +10,8 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIOR = "dedge-0.4.4-Windows-x64.msi"
-PRIOR_SHA = "58c2dfe858a93829958dd424c6c9de5b8abba23c8e2a173759055a19a59fe9fd"
+PRIOR = "dedge-0.4.6-Windows-x64.msi"
+PRIOR_SHA = "f83fbdb63cb781ad8d7ffe89d3b18f38793b15aa9ad15ac810465a0c6cd8dc5f"
 
 
 def verify_pe(exe, icon):
@@ -55,7 +55,7 @@ def setup(op, msi, work):
 
 def test_install(package, work):
     previous = work / PRIOR
-    url = "https://github.com/hankdab/dedge/releases/download/v0.4.4/" + PRIOR
+    url = "https://github.com/hankdab/dedge/releases/download/v0.4.6/" + PRIOR
     with urllib.request.urlopen(url, timeout=90) as response:
         payload = response.read()
     if hashlib.sha256(payload).hexdigest() != PRIOR_SHA:
@@ -93,7 +93,7 @@ foreach ($location in @("DesktopDirectory", "Programs")) {
     Write-Host "Verified $location shortcut and its cached icon."
 }
 $version = (Get-Item -LiteralPath $env:DEDGE_TEST_APP).VersionInfo.ProductVersion
-if ($version -ne '0.4.6') { throw "Unexpected installed version $version" }
+if ($version -ne '0.4.13') { throw "Unexpected installed version $version" }
 """
     subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", cmd],
                    env=dict(os.environ, DEDGE_TEST_APP=str(exe), DEDGE_TEST_HASH=hashlib.sha256(ico).hexdigest()),

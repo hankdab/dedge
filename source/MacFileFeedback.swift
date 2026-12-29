@@ -101,6 +101,10 @@ import AppKit
     let halo=FileHalo(frame:NSRect(x:0,y:0,width:270,height:220))
     private var panel:NSPanel?
     private var animation:Timer?
+    private var pendingPlacement=false
+    #if DEDGE_PREVIEW
+    private(set) var placements=0
+    #endif
     private var current:Int?
     private var copyingBegan:TimeInterval=0
     private var began=CGPoint.zero
@@ -136,7 +140,10 @@ import AppKit
         return true
     }
     private func place() {
-        #if !DEDGE_PREVIEW
+        pendingPlacement=false
+        #if DEDGE_PREVIEW
+        placements+=1
+        #else
         if visible,let screen=NSScreen.screens.first {
             let p=CGPoint(x:position.x-bounds.minX+screen.frame.minX,y:screen.frame.maxY-(position.y-bounds.minY))
             let origin=NSPoint(x:max(screen.frame.minX,min(p.x-135,screen.frame.maxX-270)),
@@ -153,10 +160,20 @@ import AppKit
         position=CGPoint(x:max(bounds.minX,min(bounds.maxX-1,position.x+CGFloat(dx))),
                          y:max(bounds.minY,min(bounds.maxY-1,position.y+CGFloat(dy))))
         if abs(position.x-began.x)>=18 {traveled=true}
-        place()
+        // Apply every delta in order (including reversals at a clamped edge),
+        // but only reposition the panel and system pointer once per burst.
+        guard !pendingPlacement else {return}
+        pendingPlacement=true
+        DispatchQueue.main.async { [weak self] in
+            guard let self,self.current==seq,self.pendingPlacement,!self.halo.copy else {return}
+            self.place()
+        }
     }
     func release(_ seq:Int)->CGPoint? {
         guard current==seq,traveled,!halo.copy else {return nil}
+        // Last drag motion must reach Finder before the release hit-test.
+        // No outstanding placement can warp the pointer back during the copy.
+        if pendingPlacement {place()}
         halo.copy=true;copyingBegan=ProcessInfo.processInfo.systemUptime
         halo.update()
         return position
@@ -186,6 +203,7 @@ import AppKit
     }
     func clear(_ seq:Int?=nil) {
         guard seq==nil || current==seq else {return}
+        pendingPlacement=false
         animation?.invalidate();animation=nil
         panel?.orderOut(nil);panel?.contentView=nil;panel=nil;current=nil
         halo.burst=nil;halo.copy=false

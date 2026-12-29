@@ -58,8 +58,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>dedge.icns</string>
 <key>CFBundleIdentifier</key><string>$bundle</string>
 <key>CFBundleExecutable</key><string>OfficeInputBridge</string>
-<key>CFBundleShortVersionString</key><string>0.4.9</string>
-<key>CFBundleVersion</key><string>49</string>
+<key>CFBundleShortVersionString</key><string>0.4.12</string>
+<key>CFBundleVersion</key><string>52</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAudioCaptureUsageDescription</key><string>仅在两端都选择 Mac 共享系统声音时传送播放中的音频，不使用麦克风。</string>

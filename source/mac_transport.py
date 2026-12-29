@@ -29,7 +29,8 @@ def main():
 def connect(host,bind,cert,key,peer_cert,options):
     host=office_ip(host); bind=office_ip(bind)
     if host==bind:raise ValueError("Invalid addresses")
-    ctx=tls_context(False,peer_cert,cert,key)
+    ctx=tls_context(False,peer_cert,cert,key,
+                    follow_drop=bool(options and options.files and options.source=="windows"))
     def output(e):
         sys.stdout.buffer.write(packet(e));sys.stdout.buffer.flush()
     with socket.create_connection((host,PORT),timeout=DEAD,source_address=(bind,0)) as raw:

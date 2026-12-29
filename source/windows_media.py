@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import subprocess
 import threading
+from bridge import can_follow_drop
 from file_bridge import EventPort, file_sink, file_source
 from audio_stream import send_audio, receive_audio
 from share_streams import SideStreams, sync_clipboard
@@ -71,8 +72,6 @@ def optional_streams(listener,ctx,args,state,stop,status,session):
                 if frame[0]=="space":
                     status("共享提示 · 目标磁盘空间不足，本次未复制。")
                     return
-                if frame[0]=="stop":
-                    port.held=None
                 if frame[0]=="finish" and len(frame)==4:
                     status(f"共享提示 · 已复制 {frame[2]} 项，跳过 {frame[3]} 项。")
                 if (frame[0] not in {"show","stop","armed","move","release","progress","finish"}
@@ -80,11 +79,14 @@ def optional_streams(listener,ctx,args,state,stop,status,session):
                     raise ValueError("Invalid native UI command")
                 child.stdin.write((" ".join(map(str,frame))+"\n").encode("ascii"))
                 child.stdin.flush()
-            port=EventPort(notify)
+            port=EventPort(notify,follow=bool(source and state.get("follow_drop")
+                                             and can_follow_drop(channel.stream)))
             reader=threading.Thread(target=port.read_pipe,args=(child.stdout,),daemon=True,name="native-drag")
             reader.start()
             if source:
                 state["file_port"]=port
+                if not port.follow:
+                    status("共享提示 · 两端未协商松手接管，鼠标将留在 Windows。")
             try:
                 worker=file_source if source else file_sink
                 worker(channel,port,live)

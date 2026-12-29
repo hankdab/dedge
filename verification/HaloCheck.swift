@@ -51,6 +51,38 @@ import AppKit
         print("File pipe passed: ready in \(ms) ms before EOF, split and coalesced messages, rejected invalid frames.")
     }
 
+    @MainActor static func checkFinderPathBar(_ root: URL) throws {
+        let one = root.appendingPathComponent("one", isDirectory: true)
+        let two = root.appendingPathComponent("two", isDirectory: true)
+        let label = "接收测试 空格 #1"
+        let current = one.appendingPathComponent(label, isDirectory: true)
+        let other = two.appendingPathComponent(label, isDirectory: true)
+        let child = current.appendingPathComponent(label, isDirectory: true)
+        for dir in [child, other] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        func confirm(_ item: URL, _ parent: URL, _ name: String, _ title: String, _ selected: Bool = false) -> URL? {
+            FinderTarget.pathBarFolder(parent: parent, item: item, label: name, title: title, selected: selected)
+        }
+        precondition(confirm(current, one, label, label)?.path == current.path)
+        precondition(confirm(other, two, label, label)?.path == other.path)
+        precondition(confirm(other, one, label, label) == nil)
+        precondition(confirm(current, one, "other", label) == nil)
+        precondition(confirm(current, one, label, "other") == nil)
+        precondition(confirm(current, one, "", "") == nil)
+        precondition(confirm(current, one, "wrong", "wrong") == nil)
+        precondition(confirm(child, current, label, label, true) == nil)
+        precondition(confirm(current, URL(string: "https://example.invalid")!, label, label) == nil)
+        precondition(confirm(URL(string: "https://example.invalid/test")!, one, "test", "test") == nil)
+        precondition(confirm(URL(string: current.absoluteString + "?x")!, one, label, label) == nil)
+        precondition(confirm(URL(string: current.absoluteString + "#x")!, one, label, label) == nil)
+        precondition(confirm(root.appendingPathComponent("item"), root, "item", "item") == nil)
+        let alias = root.appendingPathComponent("alias", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: current)
+        precondition(confirm(alias, root, "alias", "alias") == nil)
+        print("Finder path bar passed: local URL, distinct parents, selected child, ambiguous labels, links and invalid targets.")
+    }
+
     @MainActor static func main() throws {
         try checkOpenFilePipe()
         _=NSApplication.shared
@@ -62,6 +94,7 @@ import AppKit
         try Data("not a directory".utf8).write(to:local)
         precondition(FinderTarget.folder(root)?.path==root.path)
         precondition(FinderTarget.folder(local)==nil)
+        try checkFinderPathBar(root)
         precondition(FinderTarget.folder(URL(string:"https://example.invalid")!)==nil)
         let point=CGPoint(x:50,y:60)
         let rect=CGRect(x:0,y:0,width:100,height:100)
@@ -95,6 +128,30 @@ import AppKit
             session.simulate(["show",10,5000,1])
             session.stop()
             precondition(aiming==[true,false,true,false,true,false])
+            session.simulate(["show",11,5000,1])
+            session.simulate(["stop",11])
+            precondition(reports.last=="已取消拖动。")
+            session.testDestination=URL(fileURLWithPath:"/simulated-folder",isDirectory:true)
+            session.simulate(["show",12,5000,1])
+            session.simulate(["move",12,side == .left ? -90:90,0])
+            session.simulate(["release",12,String(repeating:"b",count:32)])
+            precondition(reports.last=="正在准备复制…")
+            session.simulate(["progress",12,Int64(100),Int64(0),1,0,0,0])
+            precondition(reports.last=="正在复制 1 项…")
+            session.simulate(["space",12])
+            session.simulate(["stop",12])
+            precondition(reports.last?.contains("空间不足")==true)
+            let burst=FileFeedback(side:side,bounds:display,visible:false)
+            precondition(burst.start(19,y:5000,count:1))
+            let sign=side == .left ? -1 : 1
+            for _ in 0..<500 {burst.move(19,dx:sign*8,dy:3)}
+            for _ in 0..<90 {burst.move(19,dx:-sign*4,dy:-3)}
+            let expected=CGPoint(x:side == .left ? 360:1079,y:629)
+            precondition(burst.placements==1 && burst.position==expected)
+            precondition(burst.release(19)==expected && burst.placements==2)
+            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.012))
+            precondition(burst.placements==2 && burst.position==expected)
+            burst.clear()
             let view=FileFeedback(side:side,bounds:display,visible:false)
             precondition(!view.start(1,y:10001,count:3))
             precondition(view.start(2,y:5000,count:7))

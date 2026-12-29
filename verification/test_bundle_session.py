@@ -12,12 +12,14 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"source"))
-from bridge import Queue, packet, tls_context, verify_peer
+from bridge import Queue, can_follow_drop, packet, tls_context, verify_peer
 from clipboard_image import Bitmap, from_dib, to_dibv5
-from file_bridge import EventPort, file_sink, file_source
+from file_bridge import EventPort, Selection, file_sink, file_source
+from windows import DropContinuation
 from audio_stream import receive_audio
 from session import Options
 from session_io import server_session
@@ -142,7 +144,8 @@ class BundledSessions(LoopbackFixture):
         # Real loopback TLS and the app's file worker. Native Explorer and
         # Finder gestures are simulated here and must also be checked by hand.
         plan=Options("windows","dual",False,"off",True)
-        server=tls_context(True,self.c[0],*self.s)
+        server=tls_context(True,self.c[0],*self.s,follow_drop=True)
+        inputs=Queue()
         config=SimpleNamespace(peer="127.0.0.1",peer_cert=self.c[0])
         stop=threading.Event()
         state={"locked":False}
@@ -158,7 +161,10 @@ class BundledSessions(LoopbackFixture):
         def media(session):
             manager=optional_streams(listener,server,config,state,stop,logs.append,session)
             self.assertEqual(set(manager.handlers),{"file-source"})
-            manager.handlers={"file-source":lambda ch,done,live:file_source(ch,port,live)}
+            def source(ch,done,live):
+                port.follow=state["follow_drop"] and can_follow_drop(ch.stream)
+                file_source(ch,port,live)
+            manager.handlers={"file-source":source}
             return manager
 
         def windows():
@@ -168,7 +174,7 @@ class BundledSessions(LoopbackFixture):
                     conn.settimeout(4)
                     with server.wrap_socket(conn,server_side=True) as sock:
                         verify_peer(sock,self.c[0])
-                        server_session(sock,plan,"left",Queue(),state,stop,logs.append,auxiliary=media)
+                        server_session(sock,plan,"left",inputs,state,stop,logs.append,auxiliary=media)
             except Exception as exc:
                 self.errors.append(exc)
 
@@ -185,9 +191,51 @@ class BundledSessions(LoopbackFixture):
             return transfer
 
         def drop(seq,transfer):
+            follow=DropContinuation()
+            self.assertTrue(port.follow)
+            follow.begin(port,625,1000)
+            began=time.monotonic()
             port.event(["up",seq,[str(chosen)]])
-            self.assertEqual(self.read(files),["release",transfer])
-            files.stdin.write(packet(["folder",transfer,str(dest)]))
+            release=self.read(files)
+            self.assertEqual(release[:2],["release",transfer])
+            self.assertEqual(len(release[2]),32)
+            follow.motion(port,-8,11,1001,1002)
+            self.assertIsNone(follow.take(port,1002))
+            # Keep all file bytes behind a gate while the bundled input worker
+            # consumes the continuation, movement and return on another stream.
+            gate=threading.Event()
+            waiting=threading.Event()
+            open_selected=Selection.open
+            def slow(item):
+                waiting.set()
+                if not gate.wait(3):raise TimeoutError()
+                return open_selected(item)
+            with patch.object(Selection,"open",slow):
+                try:
+                    files.stdin.write(packet(["folder",transfer,str(dest)]))
+                    self.wait_for(lambda:port.landed is not None)
+                    observed=follow.take(port,1015)
+                    self.assertEqual(observed,(release[2],625,1000,[["move",-8,11]]))
+                    entry=["drop-enter",release[2],3600]
+                    state.update(back=False,back_y=None)
+                    inputs.push(entry)
+                    inputs.push(observed[-1][0])
+                    def read_control():
+                        value=self.read(keys)
+                        while value[0]=="quality":value=self.read(keys)
+                        return value
+                    self.assertEqual(read_control(),entry)
+                    self.assertEqual(read_control(),["move",-8,11])
+                    elapsed=1000*(time.monotonic()-began)
+                    if seq==30:
+                        self.assertTrue(waiting.wait(1))
+                        self.assertFalse(target.exists())
+                        print(f"Bundled drop-to-motion {elapsed:.2f} ms before first file byte (loopback, simulated desktop)")
+                    keys.stdin.write(b"back 6100\n")
+                    self.wait_for(lambda:state.get("back_y")==6100)
+                    self.assertTrue(state["connected"])
+                finally:
+                    gate.set()
             while True:
                 reply=self.read(files)
                 self.assertEqual(reply[1],transfer)

@@ -53,6 +53,21 @@ struct FileMessageReader {
         else {return nil}
         return url
     }
+    // A selected child can be appended to Finder's path bar. A label is only a
+    // consistency check. The destination must be an actual, unambiguous file URL.
+    static func pathBarFolder(parent: URL, item: URL, label: String,
+                              title: String, selected: Bool) -> URL? {
+        guard !selected, !title.isEmpty, title == label,
+              parent.isFileURL, (parent.host ?? "").isEmpty, parent.query == nil,
+              parent.fragment == nil, !parent.path.hasPrefix("//"),
+              parent.path == parent.standardizedFileURL.path,
+              item.deletingLastPathComponent().path == parent.path,
+              let directory = folder(item),
+              directory.lastPathComponent == title ||
+                (try? directory.resourceValues(forKeys: [.localizedNameKey]).localizedName) == title
+        else { return nil }
+        return directory
+    }
     struct Surface {
         let owner:pid_t
         let level:CGWindowLevel
@@ -88,7 +103,10 @@ struct FileMessageReader {
         return result
     }
     static func url(_ element:AXUIElement,_ key:String)->URL? {
-        if let result=value(element,key) {
+        address(value(element,key))
+    }
+    static func address(_ object:CFTypeRef?)->URL? {
+        if let result=object {
             if let address=result as? URL {return address}
             if let raw=result as? String,raw.hasPrefix("file:///") {return URL(string:raw)}
         }
@@ -98,7 +116,67 @@ struct FileMessageReader {
         guard let object,CFGetTypeID(object)==AXUIElementGetTypeID() else {return nil}
         return (object as! AXUIElement)
     }
-    static func at(_ point:CGPoint)->URL? {
+    // Finder on newer releases can expose AXDocument but return kAXErrorNoValue.
+    // Inspect only the path bar beside the exact content scroll area under the
+    // pointer. Never search other windows, sidebars, file rows or selected files.
+    static func pathBarTarget(_ hit: AXUIElement, window: AXUIElement) -> URL? {
+        func role(_ node: AXUIElement) -> String? { value(node, kAXRoleAttribute) as? String }
+        func parent(_ node: AXUIElement) -> AXUIElement? { element(value(node, kAXParentAttribute)) }
+        func belongs(_ node: AXUIElement) -> Bool {
+            guard let owner = element(value(node, kAXWindowAttribute)) else { return false }
+            return CFEqual(owner, window)
+        }
+        func children(_ node: AXUIElement, limit: Int) -> [AXUIElement]? {
+            var n = 0
+            guard AXUIElementGetAttributeValueCount(node, kAXChildrenAttribute as CFString, &n) == .success,
+                  (1...limit).contains(n),
+                  let items = value(node, kAXChildrenAttribute) as? [AXUIElement],
+                  items.count == n else { return nil }
+            return items
+        }
+        guard role(window) == "AXWindow",
+              value(window, kAXSubroleAttribute) as? String == "AXStandardWindow",
+              let title = value(window, kAXTitleAttribute) as? String, !title.isEmpty,
+              belongs(hit), let kind = role(hit),
+              ["AXOutline","AXList","AXTable","AXGrid","AXBrowser","AXScrollArea"].contains(kind),
+              let scroll = kind == "AXScrollArea" ? hit : parent(hit),
+              role(scroll) == "AXScrollArea", let pane = parent(scroll), role(pane) == "AXSplitGroup",
+              let peers = children(pane, limit: 16),
+              peers.contains(where: { CFEqual($0, scroll) }) else { return nil }
+        let bars = peers.filter { role($0) == "AXList" }
+        guard bars.count == 1, let bar = bars.first, belongs(bar),
+              value(bar, kAXOrientationAttribute) as? String == kAXHorizontalOrientationValue,
+              let components = children(bar, limit: 256), components.count >= 2,
+              let last = components.last else { return nil }
+        let previous = components[components.count - 2]
+        guard role(last) == "AXStaticText", role(previous) == "AXStaticText",
+              belongs(previous), belongs(last),
+              let parentURL = url(previous, kAXURLAttribute), let itemURL = url(last, kAXURLAttribute),
+              let label = value(last, kAXValueAttribute) as? String else { return nil }
+        var selected = 0
+        let selection = (kind == "AXOutline" || kind == "AXTable") ? kAXSelectedRowsAttribute : kAXSelectedChildrenAttribute
+        let selectionResult = AXUIElementGetAttributeValueCount(hit, selection as CFString, &selected)
+        guard selectionResult == .success || selectionResult == .noValue || selectionResult == .attributeUnsupported,
+              let directory = pathBarFolder(parent: parentURL, item: itemURL, label: label,
+                                            title: title, selected: selected != 0),
+              let end = children(bar, limit: 256)?.last, CFEqual(last, end),
+              url(end, kAXURLAttribute) == itemURL, value(window, kAXTitleAttribute) as? String == title
+        else { return nil }
+        return directory
+    }
+    static func backgroundFolder(_ hit: AXUIElement, window: AXUIElement) -> URL? {
+        var document: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(window, kAXDocumentAttribute as CFString, &document) {
+        case .success:
+            guard let address = address(document) else { return nil }
+            return folder(address)
+        case .noValue, .attributeUnsupported:
+            return pathBarTarget(hit, window: window)
+        default:
+            return nil
+        }
+    }
+    static func at(_ point:CGPoint, missingFolder: () -> Void)->URL? {
         guard AXIsProcessTrusted(),let current=CGEvent(source:nil)?.location,
               abs(current.x-point.x)<=1,abs(current.y-point.y)<=1 else {return nil}
         let root=AXUIElementCreateSystemWide()
@@ -127,15 +205,24 @@ struct FileMessageReader {
         }
         if let own=url(first,kAXURLAttribute) {return folder(own)}
         if let window=element(value(first,kAXWindowAttribute)),
-           value(window,kAXSubroleAttribute) as? String=="AXStandardWindow",
-           let folderURL=url(window,kAXDocumentAttribute) {
-            return folder(folderURL)
+           value(window,kAXSubroleAttribute) as? String=="AXStandardWindow" {
+            if let directory=backgroundFolder(first,window:window) {
+                var confirmed:AXUIElement?
+                guard AXUIElementCopyElementAtPosition(root,Float(point.x),Float(point.y),&confirmed) == .success,
+                      let confirmed,CFEqual(confirmed,first) else {return nil}
+                return directory
+            }
+            // Keep support for systems that expose the actual desktop as a
+            // standard window. Only the verified desktop icon layer qualifies.
+            if let desktop = desktopAt(point,finder:pid) { return desktop }
+            missingFolder()
+            return nil
         }
         // Only a verified Finder desktop layer is eligible for the system Desktop directory.
         return desktopAt(point,finder:pid)
     }
     #else
-    static func at(_ point:CGPoint)->URL? {nil}
+    static func at(_ point:CGPoint, missingFolder: () -> Void)->URL? {nil}
     #endif
 }
 
@@ -256,6 +343,8 @@ struct FileMessageReader {
 
 @MainActor final class SessionFiles {
     var incomingDrag: ((Bool) -> Void)?
+    var landing: ((String,CGPoint,CGRect) -> Void)?
+    var invalidateLanding: (() -> Void)?
     private var aiming = false {
         didSet { if aiming != oldValue { incomingDrag?(aiming) } }
     }
@@ -327,6 +416,7 @@ struct FileMessageReader {
         if let id=active {send(["cancel",id]);receiver.clear(id);active=nil}
     }
     #if DEDGE_PREVIEW
+    var testDestination: URL?
     func simulate(_ frame:[Any]) { handle(frame) }
     #endif
     private func handle(_ e:[Any]) {
@@ -361,18 +451,30 @@ struct FileMessageReader {
             guard e.count==4,let dx=e[2] as? Int,let dy=e[3] as? Int else {return}
             receiver.move(id,dx:dx,dy:dy)
         case "release":
-            aiming=false
             guard let point=receiver.release(id) else {
                 cancel();report("请往 Mac 屏幕里面多拖一点再松手。");return
             }
-            guard let folder=FinderTarget.at(point),
-                  let current=CGEvent(source:nil)?.location,abs(current.x-point.x)<=1,abs(current.y-point.y)<=1 else {
-                cancel();report("请松手在可识别的桌面或 Finder 文件夹内。");return
+            let genericHint = "请松手在可识别的桌面或 Finder 文件夹内。"
+            #if DEDGE_PREVIEW
+            guard let folder=testDestination else {cancel();report(genericHint);return}
+            #else
+            var hint=genericHint
+            let target = FinderTarget.at(point) {
+                hint = "无法确认目录。请在访达显示路径栏，取消选中后再拖入。"
             }
+            guard let folder=target,
+                  let current=CGEvent(source:nil)?.location,abs(current.x-point.x)<=1,abs(current.y-point.y)<=1 else {
+                cancel();report(hint);return
+            }
+            #endif
+            if e.count==3,let ticket=e[2] as? String {landing?(ticket,point,bounds)}
+            aiming=false
+            report("正在准备复制…")
             send(["folder",id,folder.path])
         case "progress":
             guard e.count==8,let total=e[2] as? Int64,let written=e[3] as? Int64,
                   let count=e[4] as? Int,let done=e[5] as? Int,let skipped=e[6] as? Int,let percent=e[7] as? Int else {return}
+            if written==0 && done==0 && skipped==0 {report("正在复制 \(count) 项…")}
             receiver.progress(id,total:total,written:written,count:count,done:done,skipped:skipped,percent:percent)
         case "finish":
             guard e.count==4,let done=e[2] as? Int,let skipped=e[3] as? Int else {return}
@@ -380,13 +482,17 @@ struct FileMessageReader {
             self.active=nil
             report(skipped>0 ? "已复制 \(done) 项，跳过 \(skipped) 个同名文件。" : "已复制 \(done) 项。")
         case "space":
+            aiming=false;receiver.clear(id);self.active=nil
             report("目标磁盘空间不足，本次未复制。")
         case "stop":
+            let message=aiming ? "已取消拖动。" : "本次复制已取消，已复制的文件会保留。"
             aiming=false;receiver.clear(id);self.active=nil
+            report(message)
         default:break
         }
     }
     func stop() {
+        invalidateLanding?()
         aiming=false
         retry?.cancel();retry=nil
         edge.invalidate();receiver.clear();active=nil

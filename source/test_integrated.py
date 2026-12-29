@@ -39,7 +39,7 @@ class Integrated(LoopbackFixture):
         gesture=uuid4()
         fixture=bytes(2*1024*1024)
         entries=[Entry(f"fixture-{i}.bin",len(fixture)) for i in range(20)]
-        chosen=self.root/"chosen"
+        chosen=self.root.resolve()/"chosen"
         chosen.mkdir()
         finished=[]
         def batch():

@@ -14,6 +14,7 @@ import unicodedata
 from uuid import UUID
 
 CHUNK = 256 * 1024
+REQUEST_WINDOW = 16
 REQUEST = struct.Struct("!16sI")
 SIZE = struct.Struct("!I")
 DONE = 0xffffffff
@@ -107,6 +108,42 @@ class Drop:
             self._check(channel)
             channel.stream.sendall(SIZE.pack(0)+digest.digest())
 
+    def _requests(self,targets):
+        """Group consecutive small-file requests using the original wire format.
+
+        No more than one chunk or 16 files are requested ahead. Larger files
+        are requested alone. The sender still checks and opens one at a time.
+        None skips a collision, empty bytes consume an already requested item.
+        """
+        seen=set()
+        index=0
+        while index<len(targets):
+            start=index
+            group=bytearray()
+            size=0
+            while index<min(len(targets),start+REQUEST_WINDOW):
+                entry=self.entries[index]
+                if group and size+entry.size>CHUNK:
+                    break
+                target=targets[index]
+                identity=unicodedata.normalize("NFC",str(target)).casefold()
+                if identity in seen or os.path.lexists(target):
+                    break
+                seen.add(identity)
+                group.extend(REQUEST.pack(self.ticket,index))
+                size+=entry.size
+                index+=1
+            if not group:
+                # An existing target reserves its case- and Unicode-folded
+                # name too, including on a case-sensitive destination.
+                seen.add(identity)
+                yield index,None
+                index+=1
+            else:
+                yield start,bytes(group)
+                for queued in range(start+1,index):
+                    yield queued,b""
+
     def receive(self, channel, native_urls, private_root, report):
         self._begin(channel, "file-sink")
         if len(native_urls) != len(self.entries):
@@ -124,21 +161,19 @@ class Drop:
 
         copied = written = 0
         skipped = []
-        seen = set()
         def emit():
             progress = Progress(total,written,len(self.entries),copied,tuple(skipped))
             report(progress)
             return progress
 
         emit()
-        for index,(item,target) in enumerate(zip(self.entries,targets)):
+        for index,requests in self._requests(targets):
             self._check(channel)
-            identity = unicodedata.normalize("NFC",str(target)).casefold()
-            if identity in seen or os.path.lexists(target):
+            if requests is None:
                 skipped.append(index)
                 emit()
                 continue
-            seen.add(identity)
+            item,target=self.entries[index],targets[index]
             tmp = None
             temporary_id = None
             def still_ours():
@@ -155,7 +190,8 @@ class Drop:
                     meta=os.fstat(f.fileno())
                     temporary_id=(meta.st_dev,meta.st_ino)
                     self._check(channel)
-                    channel.stream.sendall(REQUEST.pack(self.ticket,index))
+                    if requests:
+                        channel.stream.sendall(requests)
                     left = item.size
                     digest = hashlib.sha256()
                     while True:

@@ -176,7 +176,7 @@ class Window:
             button.grid(row=i, column=0, sticky="ew", pady=p(2 if compact else (3 if i != 4 else 8)))
             self.links[key] = button
             root.bind(f"<Alt-Key-{i}>", lambda _, key=key: self.go(key))
-        version = ttk.Label(rail, text="0.4.6" if compact else "dedge  0.4.6", style="Rail.TLabel")
+        version = ttk.Label(rail, text="0.4.13" if compact else "dedge  0.4.13", style="Rail.TLabel")
         version.grid(row=6, sticky="" if compact else "w", padx=0 if compact else p(10))
         ttk.Frame(frame, width=1, style="Rail.TFrame").grid(row=0, column=1, sticky="ns")
         main = ttk.Frame(frame)

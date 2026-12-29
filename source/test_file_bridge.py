@@ -20,6 +20,36 @@ class PortTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 manifest(data,1)
 
+    def test_repeated_cancel_busy_and_late_reply_are_scoped_to_one_gesture(self):
+        p=EventPort(lambda _:None,follow=True)
+        for i in range(1,3001):
+            p.event(["down",i,2100,1])
+            self.assertEqual(p.poll()[1],i)
+            self.assertTrue(p.activate(i,source=True))
+            p.armed=i
+            self.assertFalse(p.confirm_landing(i,"0"*32))  # still held
+            p.abort()
+            self.assertFalse(p.live(i))
+            self.assertEqual(p.poll(),["cancel",i])
+            self.assertFalse(p.confirm_landing(i,"0"*32))
+            p.stopped(i)
+            self.assertTrue(p.live())
+        p.event(["down",3001,2100,1])
+        self.assertTrue(p.activate(3001,source=True))
+        p.armed=3001
+        p.event(["cancel",2999])
+        p.stopped(3000)
+        self.assertEqual(p.held,3001)
+        p.event(["up",3001,["sample"]])
+        p.event(["down",3002,3200,1])  # previous copy still busy
+        self.assertIsNone(p.held)
+        self.assertFalse(p.relay_motion(12,1))
+        self.assertTrue(p.confirm_landing(3001,"a"*32))
+        self.assertEqual(p.landed,(3001,"a"*32))
+        p.abort()
+        self.assertIsNone(p.landed)
+        self.assertFalse(p.confirm_landing(3001,"a"*32))
+
     def test_coalesce_motion_not_release(self):
         port=EventPort(lambda _:None)
         port.event(["down",1,3000,2])

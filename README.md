@@ -2,21 +2,23 @@
 
 # dedge · 消除边界
 
+[**MITNC-1.0** · MIT + NO CLAUDE](LICENSE)　·　[安装与配对](INSTALL.txt)　·　[双机验证](VERIFICATION.md)
+
 一套键鼠，两台电脑。dedge 探索 Windows 与 macOS 之间的两种工作方式。
 
 - **双屏穿越**。键鼠默认接在 Windows，Mac 默认在左侧。可以调换摆放方向。
 - **单屏切换**。两台电脑接到同一台显示器。用组合键切换信号和键鼠焦点，光标碰到边缘时留在当前画面。
 
-> **源码进度**　Mac 0.4.9 修复了拖文件时接收端迟迟未就绪的问题，并调整了返回 Windows 后的指针显隐。Windows 端保持 0.4.6。两项改动已通过离线检查，仍待[实体双机验收](VERIFICATION.md#仍需实体双机验收)。下方 0.4.6 安装包尚未包含这些改动。
+> **双机实测**　Windows 0.4.13 与 Mac 0.4.12 已实测从 Windows 拖到访达，覆盖小文件、512 MiB 单文件和一次拖入 128 个文件。松手后鼠标能在 Mac 上继续移动，按 F12 可回 Windows。重名文件会跳过。详见[验证记录](VERIFICATION.md)。
 
-## 下载 0.4.6
+## 下载 v0.4.13
 
 | 系统 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [下载 MSI](https://github.com/hankdab/dedge/releases/download/v0.4.6/dedge-0.4.6-Windows-x64.msi) | 退出旧版，双击安装，之后从桌面或开始菜单打开 |
-| macOS 13 及以上，Apple 芯片和 Intel | [下载通用 DMG](https://github.com/hankdab/dedge/releases/download/v0.4.6/dedge-0.4.6-macOS-universal.dmg) | 退出旧版，打开映像，将整个 dedge 拖入「应用程序」 |
+| Windows x64 | [Windows 0.4.13 · MSI](https://github.com/hankdab/dedge/releases/download/v0.4.13/dedge-0.4.13-Windows-x64.msi) | 退出旧版，双击安装，之后从桌面或开始菜单打开 |
+| macOS 13 及以上，Apple 芯片和 Intel | [Mac 0.4.12 · 通用 DMG](https://github.com/hankdab/dedge/releases/download/v0.4.13/dedge-0.4.12-macOS-universal.dmg) | 退出旧版，打开映像，将整个 dedge 拖入「应用程序」 |
 
-[发布说明](https://github.com/hankdab/dedge/releases/tag/v0.4.6) · [SHA-256 校验值](https://github.com/hankdab/dedge/releases/download/v0.4.6/SHA256SUMS.txt) · [安装与首次配对](https://github.com/hankdab/dedge/blob/v0.4.6/INSTALL.txt) · [验证范围](VERIFICATION.md)
+[发布说明](https://github.com/hankdab/dedge/releases/tag/v0.4.13) · [SHA-256 校验值](https://github.com/hankdab/dedge/releases/download/v0.4.13/SHA256SUMS.txt) · [安装与首次配对](https://github.com/hankdab/dedge/blob/v0.4.13/INSTALL.txt) · [验证范围](VERIFICATION.md)
 
 两端共用蓝紫色双屏和白色指针图标。Windows 的桌面、开始菜单和窗口都使用新图标，窄屏或高缩放下会自动收紧导航。Mac 的应用、挂载磁盘和窗口也使用同一图案。[浅色窗口](verification/mac-046-light.png) · [深色窗口](verification/mac-046-dark.png)
 
@@ -24,7 +26,7 @@
 
 Mac 应用采用本地完整性签名，尚未通过 Apple 公证。Windows 安装包没有 Authenticode 发布者签名。系统可能提示或阻止打开。请核对文件来源和 SHA-256，保留系统安全保护。
 
-0.4.6 通过本地离线测试和 Windows 隔离升级验证。[早期双机实测记录](VERIFICATION.md#双机实测)覆盖 Windows 0.4.4 和 Mac 0.4.1。
+两端版本号分别为 Windows 0.4.13 和 Mac 0.4.12。请使用同一发布页的两个安装包。若从 Mac 右边缘返回 Windows 后 Mac 还留有小箭头，可以使用 F12 返回。
 
 首次连接时，本机地址自动识别，先填对端地址。多网卡时可手动选择。换网不会自动连接，原配对设置保留。[查看 Mac 换网示例](verification/native-network-change.png)
 
@@ -61,7 +63,7 @@ Windows 按 F1 重看引导，按 Esc 从引导回到设备布局。Alt + 1 至 
 - **单屏**　只有组合键能切换。Windows 应先确认显示器 DDC/CI 能够来回切换。默认接线示例为 DP 1 和 HDMI 2。F12 先收回键鼠。鼠标和文件都不能越界。
 - **剪贴板**　两端开启后同步新复制的文字和单张图片。跳过文件引用和常见私密标记。未标记的敏感文字仍可能同步，处理前可关闭共享。
 - **声音**　系统声音单向共享，不开启麦克风。单屏模式下双方选择 Mac → Windows，Mac 获得控制后才把声音传给 Windows 的默认播放设备。
-- **拖文件**　从键鼠来源屏拖到接收端的本地桌面或文件夹。松手且系统明确给出落点后再读文件。接收端保留光圈与进度，整批成功才破裂。目标不明时取消，重名跳过，不自动打开。[查看原生进度示例](verification/native-file-copy.png)
+- **拖文件**　从键鼠来源屏拖到接收端的本地桌面或文件夹。松手且系统明确给出落点后再读文件。Windows 0.4.13 和 Mac 0.4.12 会在双方确认放下后尝试从落点继续接管鼠标。确认超时或有新的本机操作时，鼠标留在 Windows。按 F12 可先返回 Windows，复制在后台继续。接收端保留光圈与进度，整批成功才破裂。目标不明时取消，重名跳过，不自动打开。[查看原生进度示例](verification/native-file-copy.png)
 
 三项内容共享均默认关闭，启用时需两端同意。协议 4 的图形界面与旧版协议 3 不能混用。支持范围、测量数据和仍需实机验证的项目见 [验证记录](VERIFICATION.md)。
 

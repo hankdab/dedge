@@ -10,6 +10,8 @@ struct ReturnCursorChecks {
         var acceptHide = true
         var acceptShow = true
         var balance = 0
+        var placements = 0
+        let edge = CGPoint(x: 1439, y: 450)
         func instance() -> MacReturnCursor {
             MacReturnCursor(hide: {
                 calls.append(true)
@@ -23,6 +25,12 @@ struct ReturnCursorChecks {
                 precondition(tick == nil)
                 tick = check
                 return { tick = nil }
+            }, placeEdge: { p in
+                precondition(p == edge && tick == nil && balance == 0)
+                placements += 1
+                // A completed local position adjustment must not count as
+                // a later touchpad event, even if the activity total changed.
+                activity += 1
             })
         }
         let cursor = instance()
@@ -31,8 +39,12 @@ struct ReturnCursorChecks {
         // All OS calls are fakes. Exercise actual handoff behaviour under -O.
         for n in 0..<10_000 {
             calls.removeAll()
-            cursor.park()
-            cursor.park()
+            let start = placements
+            let isEdge = n % 8 < 4
+            cursor.park(atEdge: isEdge ? edge : nil)
+            cursor.park(atEdge: edge)
+            precondition(placements == start + (isEdge ? 1 : 0))
+            tick?()
             precondition(calls == [true] && balance == 1 && cursor.parked)
             let stale = tick!
             switch n % 4 {
@@ -64,6 +76,7 @@ struct ReturnCursorChecks {
             precondition(calls.count == count && tick == nil && !cursor.parked && balance == 0)
         }
         calls.removeAll()
+        precondition(placements == 5000)
         acceptHide = false
         cursor.park()
         cursor.restore()
@@ -86,6 +99,6 @@ struct ReturnCursorChecks {
         disposable = nil
         old()
         precondition(calls == [true, false] && balance == 0 && tick == nil)
-        print("Mac return cursor checks passed: 10000 simulated transfers, HID, failed hide/show, stale callbacks and disposal")
+        print("Mac return cursor checks passed: 10000 simulated transfers, 5000 silent edge placements, HID, failed hide/show, stale callbacks and disposal")
     }
 }

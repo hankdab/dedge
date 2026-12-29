@@ -27,13 +27,23 @@ final class InputSink {
     private let displayBounds: () -> CGRect
     private let returnCursor: MacReturnCursor?
     private let postEvent: (CGEvent) -> Void
+    private let pointerPosition: () -> CGPoint?
+    private let clock: () -> Double
+    private struct Landing {
+        let key: String, point: CGPoint, display: CGRect, expires: Double
+    }
+    private var landing: Landing?
     init(singleScreen:Bool = false, displayBounds:@escaping ()->CGRect = {CGDisplayBounds(CGMainDisplayID())},
          returnCursor:MacReturnCursor? = nil,
+         pointerPosition:@escaping ()->CGPoint? = {CGEvent(source:nil)?.location},
+         clock:@escaping ()->Double = {ProcessInfo.processInfo.systemUptime},
          postEvent:@escaping (CGEvent)->Void = {$0.post(tap:.cghidEventTap)}) {
         self.singleScreen=singleScreen
         self.displayBounds=displayBounds
         self.returnCursor=singleScreen ? nil : returnCursor
         self.postEvent=postEvent
+        self.pointerPosition=pointerPosition
+        self.clock=clock
     }
     private var bounds:CGRect = .zero
     private var loc:CGPoint = .zero
@@ -47,21 +57,44 @@ final class InputSink {
     private var now:Double { ProcessInfo.processInfo.systemUptime }
     private var flags:CGEventFlags { keys.reduce(CGEventFlags()) {$0.union(Self.mods[$1] ?? [])} }
 
-    private func returnToWindows() {
+    private func returnToWindows(atEdge point: CGPoint? = nil) {
         guard active else { return }
         release()
-        returnCursor?.park()
+        returnCursor?.park(atEdge: point)
         targetChanged?(false)
     }
-    // File drags use a separate channel. Restore the real cursor for aiming
-    // and park at mouse-up, never after a long copy has finished.
+    // The exact point stays on this Mac. Only the matching one-use gesture
+    // from the paired input stream may continue here after a physical drop.
+    func prepareDrop(_ key:String,at point:CGPoint,display:CGRect) {
+        guard !singleScreen,!active,filePointer,display==displayBounds(),display.contains(point),
+              key.utf8.count==32,key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else {return}
+        landing=Landing(key:key,point:point,display:display,expires:clock()+0.25)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.25) { [weak self] in
+            guard let self,self.landing?.key==key else {return}
+            self.cancelDrop()
+        }
+    }
+    private func stillAt(_ point:CGPoint)->Bool {
+        guard let current=pointerPosition() else {return false}
+        return abs(current.x-point.x)<=1 && abs(current.y-point.y)<=1
+    }
+    func cancelDrop() {
+        guard let previous=landing else {return}
+        landing=nil
+        if !active && !filePointer && stillAt(previous.point) {returnCursor?.park()}
+    }
+    // A released drag is independent of a copy or its animation. Avoid a
+    // hide/show flicker between the two matched channels.
     func incomingFile(_ moving: Bool) {
         guard !singleScreen, !active, moving != filePointer else { return }
         filePointer = moving
-        if moving { returnCursor?.restore() } else { returnCursor?.park() }
+        if moving { landing=nil;returnCursor?.restore() }
+        else if landing==nil { returnCursor?.park() }
     }
     func revealPointer() { returnCursor?.restore() }
     func release() {
+        landing=nil
         filePointer=false
         revealPointer()
         for button in buttons.sorted() { mouseButton(button,false) }
@@ -99,6 +132,21 @@ final class InputSink {
     }
     func apply(_ e:[Any]) -> Int? {
         guard let op=e.first as? String else {return nil}
+        if op=="drop-enter",e.count==3,let key=e[1] as? String,
+           let fallback=e[2] as? Int,(0...10000).contains(fallback) {
+            guard !active else {return nil}
+            guard !singleScreen,!filePointer,let pending=landing,pending.key==key,
+                  clock()<pending.expires,pending.display==displayBounds(),stillAt(pending.point)
+            else {cancelDrop();return fallback}
+            release()
+            bounds=pending.display;loc=pending.point
+            active=true;edge=ReturnMotion()
+            _=edge.observe(loc.x,dx:0,display:bounds,side:side,permitted:false)
+            // The cursor is already at the release point. No synthetic click,
+            // button-up or edge warp is needed to resume ordinary motion.
+            targetChanged?(true)
+            return nil
+        }
         if op=="enter",e.count==2,let v=e[1] as? Int,(0...10000).contains(v) {
             release(); bounds=displayBounds()
             guard bounds.width>=200,bounds.height>=200 else{return nil}
@@ -107,7 +155,7 @@ final class InputSink {
             targetChanged?(true)
             return nil
         }
-        if op=="leave" { returnToWindows(); return nil }
+        if op=="leave" { cancelDrop();returnToWindows(); return nil }
         guard active else {return nil}
         switch op {
         case "move":
@@ -117,10 +165,9 @@ final class InputSink {
             loc.y=max(bounds.minY,min(bounds.maxY-1,loc.y+CGFloat(dy)))
             if !singleScreen && edge.observe(nextX,dx:dx,display:bounds,side:side,permitted:buttons.isEmpty) {
                 let point=Int(((loc.y-bounds.minY)/(bounds.height-1)*10000).rounded())
-                // Post the true clamped edge before reporting handoff. A packet
-                // that overshoots must not leave the last Mac event inland.
-                mouse(.mouseMoved)
-                returnToWindows()
+                // Preserve the clamped edge and return height without posting
+                // another move into an application we have just stopped controlling.
+                returnToWindows(atEdge: loc)
                 return point
             }
             if let b=buttons.min() {mouse([.leftMouseDragged,.rightMouseDragged,.otherMouseDragged][b],b)}
@@ -353,6 +400,14 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                     guard let self, self.session==id else {return}
                     self.input.incomingFile(moving)
                 }
+                files.landing = { [weak self] key,point,bounds in
+                    guard let self,self.session==id,self.authenticated else {return}
+                    self.input.prepareDrop(key,at:point,display:bounds)
+                }
+                files.invalidateLanding = { [weak self] in
+                    guard let self,self.session==id else {return}
+                    self.input.cancelDrop()
+                }
             }
             do {
                 try files.start(remote,source:plan.reverse)
@@ -501,7 +556,7 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let wordmark=text("dedge",size:32,weight:.semibold)
         let tagline=text("消除边界，一套键鼠，两台电脑",size:15)
         tagline.textColor = .secondaryLabelColor
-        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.9"
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.12"
         versionLabel.stringValue=(previewOnly ? "离线预览 · " : "")+"v"+version
         if let url=Bundle.main.url(forResource:"dedge",withExtension:"icns"),
            let image=NSImage(contentsOf:url) {
@@ -965,7 +1020,9 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             } else if authenticated, op=="heartbeat-timeout", e.count==1 {
                 finish("心跳超时，Mac 端按键已释放。请检查网络并重新连接。")
                 return
-            } else if authenticated,negotiated?.reverse==false,["enter","leave","move","button","key","wheel"].contains(op) {
+            } else if authenticated,negotiated?.reverse==false,
+                      ["enter","leave","move","button","key","wheel"].contains(op) ||
+                      (op=="drop-enter" && negotiated?.files==true && negotiated?.single==false) {
                 guard !previewOnly else {finish("预览不接收实际输入。");return}
                 if negotiated?.single==true && (op=="enter" || op=="leave") {audioFocus(op=="enter",id:id)}
                 if let point=input.apply(e),!ControlPipe.send(Data("back \(point)\n".utf8),to:control) {
@@ -1148,11 +1205,13 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             var emitted:[CGPoint]=[]
             // The real InputSink path, with an isolated synthetic display and no event posting.
             var visibility:[Bool]=[]
+            var aligned:[CGPoint]=[]
             var pending:[()->Void]=[]
             var targets:[Bool]=[]
             let cursor=MacReturnCursor(hide:{visibility.append(true);return true},
                                        show:{visibility.append(false);return true},activity:{0},
-                                       observe:{pending.append($0);return {}})
+                                       observe:{pending.append($0);return {}},
+                                       placeEdge:{aligned.append($0)})
             let sink=InputSink(displayBounds:{display},returnCursor:cursor,postEvent:{emitted.append($0.location)})
             sink.targetChanged={targets.append($0)}
             _=sink.apply(["leave"])
@@ -1161,18 +1220,18 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             precondition(sink.apply(["enter",5000])==nil)
             precondition(sink.apply(["move",5*sign,20])==nil)
             let landed=sink.apply(["move",-12*sign,10])
-            precondition(landed==6003 && emitted.count==3 && emitted.last?.x==b &&
-                         abs((emitted.last?.y ?? -1)-179.5)<0.01)
+            precondition(landed==6003 && emitted.count==2 && aligned.count==1 && aligned.last?.x==b &&
+                         abs((aligned.last?.y ?? -1)-179.5)<0.01)
             precondition(visibility==[true] && pending.count==1)
             _=sink.apply(["leave"])
             _=sink.apply(["move",4*sign,0])
-            precondition(visibility==[true] && emitted.count==3)
+            precondition(visibility==[true] && emitted.count==2 && aligned.count==1)
             _=sink.apply(["enter",5000])
             pending.removeFirst()()
-            precondition(visibility==[true,false] && emitted.count==4)
+            precondition(visibility==[true,false] && emitted.count==3 && aligned.count==1)
             _=sink.apply(["move",100*sign,0])
             _=sink.apply(["leave"]) // F12 away from the edge does not move the pointer.
-            precondition(visibility==[true,false,true] && emitted.count==5)
+            precondition(visibility==[true,false,true] && emitted.count==4 && aligned.count==1)
             sink.release() // disconnect before the next local activity check
             pending.removeFirst()()
             precondition(visibility==[true,false,true,false] && pending.isEmpty)
@@ -1184,8 +1243,88 @@ final class App: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             precondition(visibility==[true,false])
             _=sink.apply(["enter",2500])
             sink.incomingFile(false) // stale file-end cannot hide the newly controlled Mac
-            precondition(visibility==[true,false] && targets.last==true)
+            precondition(visibility==[true,false] && targets.last==true && aligned.count==1)
             sink.release()
+            // File-copy work and feedback may still be running. Feed the
+            // real input sink only synthetic coordinates, never post input.
+            let ticket=String(repeating:"a",count:32)
+            let point=CGPoint(x:display.midX,y:display.midY)
+            var hardware=point,clock=1.0,geometry=display
+            var moves=[CGPoint](),changes=[Bool]()
+            let follow=InputSink(displayBounds:{geometry},pointerPosition:{hardware},clock:{clock},
+                                 postEvent:{event in
+                precondition(event.type == .mouseMoved)
+                moves.append(event.location)
+            })
+            follow.side=side
+            follow.targetChanged={changes.append($0)}
+            func lift() {
+                follow.incomingFile(true)
+                follow.prepareDrop(ticket,at:point,display:display)
+                follow.incomingFile(false)
+            }
+            let enter:[Any]=["drop-enter",ticket,4200]
+            precondition(follow.apply(enter)==4200)
+            lift()
+            precondition(follow.apply(enter)==nil && moves.isEmpty && changes==[true])
+            _=follow.apply(["move",sign*7,-11])
+            precondition(moves==[CGPoint(x:point.x+CGFloat(sign*7),y:point.y-11)])
+            _=follow.apply(["leave"])
+            precondition(changes==[true,false] && follow.apply(enter)==4200)
+            lift()
+            precondition(follow.apply(enter)==nil)
+            // From a drop deep inside, one fast outward delta can return.
+            precondition(follow.apply(["move",-sign*480,0]) != nil)
+            precondition(changes==[true,false,true,false] && moves.count==1)
+            lift()
+            hardware.x+=12
+            precondition(follow.apply(enter)==4200)
+            hardware=point
+            lift()
+            clock+=0.26
+            precondition(follow.apply(enter)==4200)
+            lift()
+            geometry.size.width+=1
+            precondition(follow.apply(enter)==4200)
+            geometry=display
+            lift()
+            precondition(follow.apply(["drop-enter",String(repeating:"c",count:32),7777])==7777)
+            precondition(follow.apply(enter)==4200)
+            lift()
+            follow.release()
+            precondition(follow.apply(enter)==4200 && changes.count==4 && moves.count==1)
+            lift()
+            _=follow.apply(["enter",5000])
+            precondition(moves.last?.x==side.startX(display))
+            _=follow.apply(["leave"])
+            precondition(follow.apply(enter)==4200)
+            #if DEDGE_PREVIEW
+            let screen=CGRect(x:0,y:0,width:1440,height:900)
+            var last=CGPoint.zero,marks=[CGPoint](),destinations=[String]()
+            let native=InputSink(displayBounds:{screen},pointerPosition:{last},postEvent:{marks.append($0.location)})
+            native.side=side
+            let transfer=SessionFiles(side,bounds:screen) {destinations.append($0)}
+            transfer.testDestination=URL(fileURLWithPath:"/dedge-simulation",isDirectory:true)
+            transfer.incomingDrag={native.incomingFile($0)}
+            transfer.landing={key,here,area in
+                last=here
+                native.prepareDrop(key,at:here,display:area)
+            }
+            transfer.simulate(["show",42,5000,2])
+            transfer.simulate(["move",42,sign*190,47])
+            transfer.simulate(["release",42,ticket])
+            precondition(last.x==side.startX(screen)+CGFloat(sign*190))
+            precondition(native.apply(enter)==nil)
+            transfer.simulate(["progress",42,Int64(20000000),Int64(1234000),2,0,0,6])
+            _=native.apply(["move",-2*sign,25])
+            transfer.simulate(["finish",42,2,0])
+            _=native.apply(["move",10*sign,-8])
+            precondition(marks==[CGPoint(x:last.x-CGFloat(2*sign),y:last.y+25),
+                                 CGPoint(x:last.x+CGFloat(8*sign),y:last.y+17)])
+            precondition(destinations.last=="已复制 2 项。")
+            transfer.stop()
+            native.release()
+            #endif
         }
         // In single-screen mode even repeated overshoot stays on the chosen display.
         var pinned:[CGPoint]=[]
